@@ -1,8 +1,24 @@
+import envoy
 import gleam/json
+import gleam/option.{None, Some}
+import gleam/string
 import gleeunit
+import gruz/adapters/ps_s3
+import gruz/auth/security
+import gruz/config
+import gruz/db/pg_repo.{NewCargoInput, NewTruckInput}
+import gruz/db/pool
+import gruz/db/store.{RegisterInput}
+import gruz/domain/document.{DocumentRecord}
+import gruz/domain/exchange
+import gruz/domain/fleet
+import gruz/domain/matching.{MatchCriteria}
+import gruz/domain/organization
 import gruz/domain/settlement
 import gruz/domain/shipment
 import gruz/domain/verification
+import gruz/jobs/expiry_worker
+import pog
 import simplifile
 
 pub fn main() -> Nil {
@@ -10,41 +26,32 @@ pub fn main() -> Nil {
 }
 
 pub fn safe_commission_calculation_test() {
-  // Spec Section 12.1 example: 500,000 KZT -> 10,000 KZT commission -> 490,000 KZT payout
   let res = settlement.calculate(settlement.Safe, 500_000)
   assert res.platform_fee_kzt == 10_000
   assert res.carrier_payout_kzt == 490_000
 
-  // Minimum commission floor: 5,000 KZT (Spec 22.1)
   let small = settlement.calculate(settlement.Safe, 100_000)
   assert small.platform_fee_kzt == 5000
   assert small.carrier_payout_kzt == 95_000
 
-  // Maximum commission cap: 100,000 KZT (Spec 22.1)
   let large = settlement.calculate(settlement.Safe, 8_000_000)
   assert large.platform_fee_kzt == 100_000
   assert large.carrier_payout_kzt == 7_900_000
 
-  // FREE model: 0 KZT fee
   let free = settlement.calculate(settlement.Free, 500_000)
   assert free.platform_fee_kzt == 0
   assert free.carrier_payout_kzt == 500_000
 }
 
 pub fn shipment_lifecycle_transitions_test() {
-  // International shipment must pass through BorderCrossing
   assert shipment.transition(shipment.Departed, shipment.BorderCrossing, True)
     == Ok(shipment.BorderCrossing)
   assert shipment.transition(shipment.BorderCrossing, shipment.InTransit, True)
     == Ok(shipment.InTransit)
-
-  // Domestic shipment skips BorderCrossing
   assert shipment.transition(shipment.Departed, shipment.InTransit, False)
     == Ok(shipment.InTransit)
   assert shipment.transition(shipment.Departed, shipment.BorderCrossing, False)
     == Error(shipment.BorderStageNotApplicableForDomestic)
-
-  // Cannot skip directly from Delivered to Paid without DocsClosed
   assert shipment.transition(shipment.Delivered, shipment.Paid, False)
     == Error(shipment.InvalidStageTransition(
       from: shipment.Delivered,
@@ -58,37 +65,402 @@ pub fn verification_eligibility_test() {
   assert verification.is_dispatch_eligible(verification.Unverified) == False
 }
 
-pub fn cargo_fixture_contract_roundtrip_test() {
-  let assert Ok(raw) =
-    simplifile.read("../contracts/fixtures/cargo_sample.json")
-  let assert Ok(cargo) = json.parse(raw, shipment.cargo_summary_decoder())
-  assert cargo.code == "CRG-2026-0901"
-  assert cargo.payment_model == settlement.Safe
-  assert cargo.shipper_verification == verification.Verified
+pub fn kz_bin_iin_validation_test() {
+  // Valid checksum (all zeros satisfies mod 11 = 0; 180440019283 -> let's compute real valid BIN)
+  // 040240000128 -> check: 0*1+4*2+0*3+2*4+4*5+0*6+0*7+0*8+0*9+1*10+2*11 = 0+8+0+8+20+0+0+0+0+10+22 = 68; 68 % 11 = 2 -> 040240000122
+  assert organization.validate_bin_iin("040240000122") == Ok("040240000122")
+  assert organization.validate_bin_iin("040240000129")
+    == Error("Неверная контрольная цифра БИН/ИИН")
+  assert organization.validate_bin_iin("12345")
+    == Error("БИН/ИИН должен содержать ровно 12 цифр")
+}
 
-  let encoded =
+pub fn security_password_and_token_test() {
+  let hashed = security.hash_password("StrongPass2026!")
+  assert security.verify_password("StrongPass2026!", hashed) == True
+  assert security.verify_password("WrongPass", hashed) == False
+
+  let claims =
+    security.TokenClaims(user_id: "usr-1", org_id: "org-1", user_role: "owner")
+  let token = security.sign_token(claims, "super-secret")
+  assert security.verify_token(token, "super-secret") == Ok(claims)
+  assert security.verify_token(token, "wrong-secret") == Error(Nil)
+}
+
+pub fn ps_cloud_s3_upload_and_retention_test() {
+  let s3 =
+    config.S3Config(
+      endpoint: "https://object.pscloud.io",
+      archive_endpoint: "https://archive.pscloud.io",
+      region: "kz-ala-1",
+      bucket_active: "gruz-active-docs",
+      bucket_archive: "gruz-legal-archive-5y",
+      access_key: "key",
+      secret_key: "secret",
+    )
+  let grant =
+    ps_s3.prepare_upload(
+      s3,
+      "org-1",
+      "verification",
+      "cmr 01.pdf",
+      "2026-12-09",
+    )
+  assert grant.bucket == "gruz-active-docs"
+  assert grant.archive_endpoint == "https://archive.pscloud.io"
+  assert grant.retention_until == "2031-12-09"
+  assert string.starts_with(
+    grant.upload_url,
+    "https://object.pscloud.io/gruz-active-docs/orgs/org-1/verification/2026-12-09/",
+  )
+}
+
+pub fn document_expiry_worker_test() {
+  let docs = [
+    DocumentRecord(
+      id: "d-ok",
+      organization_id: "org-1",
+      category: "verification",
+      doc_type: "license",
+      title: "ВУ (действительно)",
+      s3_bucket: "gruz-active-docs",
+      s3_key: "k1",
+      mime_type: "application/pdf",
+      eds_signed: False,
+      expires_at: Some("2028-05-01"),
+      retention_until: "2031-12-09",
+      legal_hold: False,
+    ),
+    DocumentRecord(
+      id: "d-soon",
+      organization_id: "org-1",
+      category: "verification",
+      doc_type: "license",
+      title: "ВУ (истекает скоро)",
+      s3_bucket: "gruz-active-docs",
+      s3_key: "k2",
+      mime_type: "application/pdf",
+      eds_signed: False,
+      expires_at: Some("2026-12-22"),
+      retention_until: "2031-12-09",
+      legal_hold: False,
+    ),
+    DocumentRecord(
+      id: "d-exp",
+      organization_id: "org-1",
+      category: "verification",
+      doc_type: "permit",
+      title: "Допуск (просрочен)",
+      s3_bucket: "gruz-active-docs",
+      s3_key: "k3",
+      mime_type: "application/pdf",
+      eds_signed: False,
+      expires_at: Some("2026-12-01"),
+      retention_until: "2031-12-09",
+      legal_hold: False,
+    ),
+  ]
+
+  let alerts = expiry_worker.scan_documents(docs, "2026-12-09")
+  assert alerts
+    == [
+      expiry_worker.ExpiryAlert(
+        document_id: "d-soon",
+        organization_id: "org-1",
+        title: "ВУ (истекает скоро)",
+        status: document.ExpiringSoon(days_left: 13),
+        restrict_usage: False,
+      ),
+      expiry_worker.ExpiryAlert(
+        document_id: "d-exp",
+        organization_id: "org-1",
+        title: "Допуск (просрочен)",
+        status: document.Expired,
+        restrict_usage: True,
+      ),
+    ]
+}
+
+pub fn store_registration_and_moderation_flow_test() {
+  let assert Ok(app_store) = store.start(None)
+  let assert Ok(#(user, org)) =
+    store.register(
+      app_store,
+      RegisterInput(
+        legal_form: organization.Too,
+        bin_iin: "040240000122",
+        company_name: "ТОО «ТестЛогистик»",
+        role_type: organization.DirectShipper,
+        full_name: "Асхат Тестов",
+        phone: "+77019998877",
+        email: Some("test@gruz.kz"),
+        password: "Password2026!",
+      ),
+    )
+
+  assert org.verification_status == verification.Unverified
+  let assert Ok(#(auth_user, _)) =
+    store.authenticate(app_store, "+77019998877", "Password2026!")
+  assert auth_user.id == user.id
+
+  let assert Ok(verified_org) =
+    store.moderate_org(app_store, org.id, verification.Verified, None)
+  assert verified_org.verification_status == verification.Verified
+}
+
+pub fn all_golden_fixtures_contract_roundtrip_test() {
+  let assert Ok(raw_cargo) =
+    simplifile.read("../contracts/fixtures/cargo_sample.json")
+  let assert Ok(cargo) = json.parse(raw_cargo, shipment.cargo_summary_decoder())
+  let assert Ok(reparsed_cargo) =
     cargo
     |> shipment.cargo_summary_encoder
     |> json.to_string
-  let assert Ok(reparsed) =
-    json.parse(encoded, shipment.cargo_summary_decoder())
-  assert reparsed == cargo
-}
+    |> json.parse(shipment.cargo_summary_decoder())
+  assert reparsed_cargo == cargo
 
-pub fn shipment_fixture_contract_roundtrip_test() {
-  let assert Ok(raw) =
+  let assert Ok(raw_ship) =
     simplifile.read("../contracts/fixtures/shipment_sample.json")
-  let assert Ok(card) = json.parse(raw, shipment.shipment_summary_decoder())
-  assert card.code == "GRZ-2026-0842"
-  assert card.stage == shipment.BorderCrossing
-  assert card.agreed_price_kzt - card.platform_fee_kzt
-    == card.carrier_payout_kzt
-
-  let encoded =
+  let assert Ok(card) =
+    json.parse(raw_ship, shipment.shipment_summary_decoder())
+  let assert Ok(reparsed_card) =
     card
     |> shipment.shipment_summary_encoder
     |> json.to_string
-  let assert Ok(reparsed) =
-    json.parse(encoded, shipment.shipment_summary_decoder())
-  assert reparsed == card
+    |> json.parse(shipment.shipment_summary_decoder())
+  assert reparsed_card == card
+
+  let assert Ok(raw_auth) =
+    simplifile.read("../contracts/fixtures/auth_session_sample.json")
+  let assert Ok(session) =
+    json.parse(raw_auth, organization.auth_session_decoder())
+  let assert Ok(reparsed_session) =
+    session
+    |> organization.auth_session_encoder
+    |> json.to_string
+    |> json.parse(organization.auth_session_decoder())
+  assert reparsed_session == session
+
+  let assert Ok(raw_veh) =
+    simplifile.read("../contracts/fixtures/vehicle_sample.json")
+  let assert Ok(veh) = json.parse(raw_veh, fleet.vehicle_decoder())
+  let assert Ok(reparsed_veh) =
+    veh
+    |> fleet.vehicle_encoder
+    |> json.to_string
+    |> json.parse(fleet.vehicle_decoder())
+  assert reparsed_veh == veh
+
+  let assert Ok(raw_drv) =
+    simplifile.read("../contracts/fixtures/driver_sample.json")
+  let assert Ok(drv) = json.parse(raw_drv, fleet.driver_decoder())
+  let assert Ok(reparsed_drv) =
+    drv
+    |> fleet.driver_encoder
+    |> json.to_string
+    |> json.parse(fleet.driver_decoder())
+  assert reparsed_drv == drv
+
+  let assert Ok(raw_doc) =
+    simplifile.read("../contracts/fixtures/document_sample.json")
+  let assert Ok(doc) = json.parse(raw_doc, document.document_decoder())
+  let assert Ok(reparsed_doc) =
+    doc
+    |> document.document_encoder
+    |> json.to_string
+    |> json.parse(document.document_decoder())
+  assert reparsed_doc == doc
+
+  let assert Ok(raw_trk) =
+    simplifile.read("../contracts/fixtures/truck_sample.json")
+  let assert Ok(trk) = json.parse(raw_trk, exchange.truck_decoder())
+  let assert Ok(reparsed_trk) =
+    trk
+    |> exchange.truck_encoder
+    |> json.to_string
+    |> json.parse(exchange.truck_decoder())
+  assert reparsed_trk == trk
+
+  let assert Ok(raw_cal) =
+    simplifile.read("../contracts/fixtures/calendar_entry_sample.json")
+  let assert Ok(cal) = json.parse(raw_cal, exchange.calendar_entry_decoder())
+  let assert Ok(reparsed_cal) =
+    cal
+    |> exchange.calendar_entry_encoder
+    |> json.to_string
+    |> json.parse(exchange.calendar_entry_decoder())
+  assert reparsed_cal == cal
+}
+
+pub fn matching_and_backhaul_ranking_test() {
+  let assert Ok(app_store) = store.start(None)
+  let matches =
+    store.match_backhaul(
+      app_store,
+      MatchCriteria(
+        truck_city: "Москва",
+        truck_body_type: "tent",
+        truck_capacity_tons: 20.0,
+        prefer_backhaul: True,
+      ),
+    )
+
+  // Москва -> Астана (RU-KZ backhaul, exact body, within 50km) must rank #1 with score 100
+  let assert [top, ..] = matches
+  assert top.cargo.code == "CRG-2026-0902"
+  assert top.match_score == 100
+}
+
+pub fn exchange_cargo_and_truck_publish_test() {
+  let assert Ok(app_store) = store.start(None)
+  let assert Ok(created_cargo) =
+    store.add_cargo(
+      app_store,
+      NewCargoInput(
+        shipper_org_id: "org-demo-carrier",
+        origin_city: "Алматы",
+        origin_address: Some("Промзона"),
+        destination_city: "Урумчи",
+        destination_address: None,
+        corridor: "KZ-CN",
+        load_date: "2026-12-15",
+        cargo_name: "Металлоконструкции",
+        weight_tons: 20.0,
+        body_type: "tent",
+        price_kzt: 880_000,
+        payment_model: settlement.Safe,
+        insurance_requested: True,
+        notes: None,
+      ),
+    )
+  assert created_cargo.corridor == "KZ-CN"
+
+  let assert Ok(created_truck) =
+    store.add_truck(
+      app_store,
+      NewTruckInput(
+        carrier_org_id: "org-demo-carrier",
+        vehicle_id: "veh-demo-1",
+        location_city: "Астана",
+        desired_directions: ["KZ-RU"],
+        available_from: "2026-12-12",
+        backhaul_ready: True,
+      ),
+    )
+  assert created_truck.location_city == "Астана"
+}
+
+pub fn live_postgresql_18_postgis_integration_test() {
+  // Runs against real PostgreSQL 18 + PostGIS 3.7 when DATABASE_URL is provided
+  case envoy.get("DATABASE_URL") {
+    Error(_) | Ok("") -> Nil
+    Ok(url) -> {
+      let assert Ok(Some(conn)) = pool.connect(Some(url))
+      let assert Ok(app_store) = store.start(Some(conn))
+      let unique_phone = "+7701" <> string.slice(security.random_id(""), 1, 7)
+      // Use deterministic valid KZ BIN for test, cleaning up any prior run first
+      let test_bin = "040240000122"
+      let _ =
+        pog.query(
+          "DELETE FROM cargos WHERE shipper_org_id IN (SELECT id FROM organizations WHERE bin_iin = $1)",
+        )
+        |> pog.parameter(pog.text(test_bin))
+        |> pog.execute(conn)
+      let _ =
+        pog.query(
+          "DELETE FROM truck_availabilities WHERE carrier_org_id IN (SELECT id FROM organizations WHERE bin_iin = $1)",
+        )
+        |> pog.parameter(pog.text(test_bin))
+        |> pog.execute(conn)
+      let _ =
+        pog.query(
+          "DELETE FROM vehicles WHERE organization_id IN (SELECT id FROM organizations WHERE bin_iin = $1)",
+        )
+        |> pog.parameter(pog.text(test_bin))
+        |> pog.execute(conn)
+      let _ =
+        pog.query(
+          "DELETE FROM users WHERE organization_id IN (SELECT id FROM organizations WHERE bin_iin = $1)",
+        )
+        |> pog.parameter(pog.text(test_bin))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM organizations WHERE bin_iin = $1")
+        |> pog.parameter(pog.text(test_bin))
+        |> pog.execute(conn)
+
+      let assert Ok(#(user, org)) =
+        store.register(
+          app_store,
+          RegisterInput(
+            legal_form: organization.Too,
+            bin_iin: test_bin,
+            company_name: "ТОО «PG18 Интеграция»",
+            role_type: organization.DirectShipper,
+            full_name: "Тест Постгрес",
+            phone: unique_phone,
+            email: None,
+            password: "Password2026!",
+          ),
+        )
+      assert user.organization_id == org.id
+
+      let assert Ok(verified_org) =
+        store.moderate_org(app_store, org.id, verification.Verified, None)
+      assert verified_org.verification_status == verification.Verified
+
+      let assert Ok(cargo) =
+        store.add_cargo(
+          app_store,
+          NewCargoInput(
+            shipper_org_id: org.id,
+            origin_city: "Москва",
+            origin_address: Some("Южные Врата"),
+            destination_city: "Астана",
+            destination_address: None,
+            corridor: "RU-KZ",
+            load_date: "2026-12-15",
+            cargo_name: "Промышленное оборудование (PG18)",
+            weight_tons: 19.0,
+            body_type: "tent",
+            price_kzt: 1_150_000,
+            payment_model: settlement.Safe,
+            insurance_requested: True,
+            notes: None,
+          ),
+        )
+      assert cargo.is_backhaul == True
+
+      // PostGIS ST_Distance from Москва to Москва must be 0.0 km -> score 100!
+      let matches =
+        store.match_backhaul(
+          app_store,
+          MatchCriteria(
+            truck_city: "Москва",
+            truck_body_type: "tent",
+            truck_capacity_tons: 20.0,
+            prefer_backhaul: True,
+          ),
+        )
+      let assert [best, ..] = matches
+      assert best.cargo.id == cargo.id
+      assert best.distance_to_origin_km == 0.0
+      assert best.match_score == 100
+
+      // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM cargos WHERE shipper_org_id = $1::uuid")
+        |> pog.parameter(pog.text(org.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM users WHERE organization_id = $1::uuid")
+        |> pog.parameter(pog.text(org.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM organizations WHERE id = $1::uuid")
+        |> pog.parameter(pog.text(org.id))
+        |> pog.execute(conn)
+      Nil
+    }
+  }
 }

@@ -1,74 +1,1113 @@
-// Sprint 0 Web SPA shell — ReScript + React consuming @gruz/client-shared & Gleam API
+// Sprint 1 Web SPA — Auth (BIN/IIN + KZ PD Consent), Verification & PS Cloud S3 Docs,
+// Fleet Vehicles, Drivers, Admin Moderation, and Freight Exchange.
 
-type fetchState<'a> =
-  | Loading
-  | Loaded('a)
-  | Failed(string)
+@val external fetchWithInit: (string, {..}) => promise<{..}> = "fetch"
+@val external jsonStringify: {..} => string = "JSON.stringify"
+@val external jsonParse: string => {..} = "JSON.parse"
+@val external encodeURIComponent: string => string = "encodeURIComponent"
 
-@val external fetch: string => promise<{..}> = "fetch"
+type authMode = Login | Register
+type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks
+
+let apiRequest = async (
+  ~method="GET",
+  ~path: string,
+  ~token: option<string>=None,
+  ~body: option<{..}>=None,
+) => {
+  let headers = Dict.fromArray([("content-type", "application/json")])
+  switch token {
+  | Some(t) => Dict.set(headers, "authorization", "Bearer " ++ t)
+  | None => ()
+  }
+  let init = switch body {
+  | Some(payload) => {
+      "method": method,
+      "headers": headers,
+      "body": Nullable.make(jsonStringify(payload)),
+    }
+  | None => {"method": method, "headers": headers, "body": Nullable.undefined}
+  }
+  let resp = await fetchWithInit(path, init)
+  let ok: bool = resp["ok"]
+  let text: string = await resp["text"]()
+  if ok {
+    Ok(text)
+  } else {
+    try {
+      let parsed = jsonParse(text)
+      let errMsg: string = parsed["error"]
+      Error(errMsg)
+    } catch {
+    | _ => Error("Ошибка сервера (" ++ text ++ ")")
+    }
+  }
+}
 
 @react.component
 let make = () => {
-  let (cargosState, setCargosState) = React.useState(() => Loading)
+  let (session, setSession) = React.useState(() => None)
+  let (authMode, setAuthMode) = React.useState(() => Login)
+  let (tab, setTab) = React.useState(() => Profile)
+  let (errorMsg, setErrorMsg) = React.useState(() => None)
+  let (infoMsg, setInfoMsg) = React.useState(() => None)
 
-  React.useEffect0(() => {
-    let load = async () => {
-      try {
-        let resp = await fetch("/api/v1/cargos")
-        let text: string = await resp["text"]()
-        let items = Schemas.parseCargoListJson(text)
-        setCargosState(_ => Loaded(items))
-      } catch {
-      | _ => setCargosState(_ => Failed("Запустите Gleam backend (make backend-run) на :4000"))
+  // Login form state
+  let (loginId, setLoginId) = React.useState(() => "+77773194420")
+  let (loginPass, setLoginPass) = React.useState(() => "demo1234")
+
+  // Register form state
+  let (regLegalForm, setRegLegalForm) = React.useState(() => "TOO")
+  let (regBin, setRegBin) = React.useState(() => "040240000122")
+  let (regCompany, setRegCompany) = React.useState(() => "ТОО «СтепьЛогистик»")
+  let (regRole, setRegRole) = React.useState(() => "transport_company")
+  let (regFullName, setRegFullName) = React.useState(() => "Асхат Сулейменов")
+  let (regPhone, setRegPhone) = React.useState(() => "+77015428810")
+  let (regEmail, setRegEmail) = React.useState(() => "info@steplogistics.kz")
+  let (regPass, setRegPass) = React.useState(() => "StrongPass2026!")
+  let (regConsent, setRegConsent) = React.useState(() => true)
+
+  // Workspace data
+  let (vehicles, setVehicles) = React.useState(() => [])
+  let (drivers, setDrivers) = React.useState(() => [])
+  let (calendarEntries, setCalendarEntries) = React.useState(() => [])
+  let (documents, setDocuments) = React.useState(() => [])
+  let (cargos, setCargos) = React.useState(() => [])
+  let (trucks, setTrucks) = React.useState(() => [])
+  let (matches, setMatches) = React.useState(() => [])
+
+  // Sprint 2 Freight & Truck publish forms + matching filter
+  let (cargoOrigin, setCargoOrigin) = React.useState(() => "Алматы")
+  let (cargoDest, setCargoDest) = React.useState(() => "Урумчи")
+  let (cargoCorridor, setCargoCorridor) = React.useState(() => "KZ-CN")
+  let (cargoName, setCargoName) = React.useState(() => "Металлоконструкции (паллеты)")
+  let (cargoPrice, setCargoPrice) = React.useState(() => "880000")
+  let (cargoModel, setCargoModel) = React.useState(() => "SAFE")
+  let (matchCity, setMatchCity) = React.useState(() => "Алматы")
+
+  let (truckCity, setTruckCity) = React.useState(() => "Алматы")
+  let (truckDate, setTruckDate) = React.useState(() => "2026-12-12")
+  let (calStatus, setCalStatus) = React.useState(() => "free")
+  let (calNote, setCalNote) = React.useState(() => "Свободен для рейса KZ-RU / KZ-CN")
+
+  // Add Vehicle form
+  let (vehBrand, setVehBrand) = React.useState(() => "MAN TGX 18.480")
+  let (vehPlate, setVehPlate) = React.useState(() => "02 319 AD 02")
+  let (vehBody, setVehBody) = React.useState(() => "tent")
+  let (vehOwner, setVehOwner) = React.useState(() => "owned")
+
+  // Add Driver form
+  let (drvName, setDrvName) = React.useState(() => "Руслан Ахметов")
+  let (drvIin, setDrvIin) = React.useState(() => "040240000122")
+  let (drvPhone, setDrvPhone) = React.useState(() => "+77014451982")
+  let (drvLic, setDrvLic) = React.useState(() => "KZ 05129041")
+  let (drvExp, setDrvExp) = React.useState(() => "2028-09-01")
+
+  // Upload doc form
+  let (docTitle, setDocTitle) = React.useState(() => "Свидетельство о регистрации ТС")
+  let (docFile, setDocFile) = React.useState(() => "techpassport_volvo.pdf")
+  let (docExp, setDocExp) = React.useState(() => "2027-08-15")
+
+  // Admin moderation form
+  let (modNote, setModNote) = React.useState(() => "")
+
+  let refreshWorkspace = async (token: string) => {
+    switch await apiRequest(~path="/api/v1/fleet/vehicles", ~token=Some(token)) {
+    | Ok(raw) => setVehicles(_ => Schemas.parseVehicleListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/fleet/drivers", ~token=Some(token)) {
+    | Ok(raw) => setDrivers(_ => Schemas.parseDriverListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/documents", ~token=Some(token)) {
+    | Ok(raw) => setDocuments(_ => Schemas.parseDocumentListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/fleet/calendar", ~token=Some(token)) {
+    | Ok(raw) => setCalendarEntries(_ => Schemas.parseCalendarListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/cargos") {
+    | Ok(raw) => setCargos(_ => Schemas.parseCargoListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/trucks") {
+    | Ok(raw) => setTrucks(_ => Schemas.parseTruckListJson(raw))
+    | Error(_) => ()
+    }
+  }
+
+  let onPostCargo = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let priceInt = Int.fromString(cargoPrice)->Option.getOr(500000)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/cargos",
+      ~token=Some(s.token),
+      ~body=Some({
+        "origin_city": cargoOrigin,
+        "destination_city": cargoDest,
+        "corridor": cargoCorridor,
+        "load_date": "2026-12-15",
+        "cargo_name": cargoName,
+        "weight_tons": 20.0,
+        "body_type": "tent",
+        "price_kzt": priceInt,
+        "payment_model": cargoModel,
+        "insurance_requested": true,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Груз опубликован на бирже с PostGIS-координатами!"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onPostTruck = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    switch vehicles[0] {
+    | None => setErrorMsg(_ => Some("Сначала добавьте автомобиль во вкладке «Мои автомобили»"))
+    | Some(firstVeh) =>
+      let res = await apiRequest(
+        ~method="POST",
+        ~path="/api/v1/trucks",
+        ~token=Some(s.token),
+        ~body=Some({
+          "vehicle_id": firstVeh.id,
+          "location_city": truckCity,
+          "desired_directions": ["KZ-RU", "KZ-CN"],
+          "available_from": truckDate,
+          "backhaul_ready": true,
+        }),
+      )
+      switch res {
+      | Error(msg) => setErrorMsg(_ => Some(msg))
+      | Ok(_) =>
+        setInfoMsg(_ => Some("Свободный транспорт опубликован на бирже (из вашего автопарка)!"))
+        await refreshWorkspace(s.token)
       }
     }
-    let _ = load()
-    None
-  })
+  }
+
+  let onAddCalendar = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    switch vehicles[0] {
+    | None => setErrorMsg(_ => Some("Сначала добавьте автомобиль во вкладке «Мои автомобили»"))
+    | Some(firstVeh) =>
+      let res = await apiRequest(
+        ~method="POST",
+        ~path="/api/v1/fleet/calendar",
+        ~token=Some(s.token),
+        ~body=Some({
+          "vehicle_id": firstVeh.id,
+          "status": calStatus,
+          "starts_at": "2026-12-12T08:00:00Z",
+          "ends_at": "2026-12-15T18:00:00Z",
+          "note": calNote,
+        }),
+      )
+      switch res {
+      | Error(msg) => setErrorMsg(_ => Some(msg))
+      | Ok(_) =>
+        setInfoMsg(_ => Some("Слот календаря автопарка сохранён"))
+        await refreshWorkspace(s.token)
+      }
+    }
+  }
+
+  let onRunMatch = async () => {
+    let url = "/api/v1/matching/backhaul?from_city=" ++ encodeURIComponent(matchCity) ++ "&body_type=tent&capacity_tons=22"
+    switch await apiRequest(~path=url) {
+    | Ok(raw) => setMatches(_ => Schemas.parseMatchedCargoListJson(raw))
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    }
+  }
+
+  let onLogin = async (e: JsxEvent.Form.t) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    setInfoMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/auth/login",
+      ~body=Some({"identifier": loginId, "password": loginPass}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let s = Schemas.parseAuthSessionJson(raw)
+      setSession(_ => Some(s))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onRegister = async (e: JsxEvent.Form.t) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    setInfoMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/auth/register",
+      ~body=Some({
+        "legal_form": regLegalForm,
+        "bin_iin": regBin,
+        "company_name": regCompany,
+        "role_type": regRole,
+        "full_name": regFullName,
+        "phone": regPhone,
+        "email": regEmail,
+        "password": regPass,
+        "pd_consent": regConsent,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let s = Schemas.parseAuthSessionJson(raw)
+      setSession(_ => Some(s))
+      setInfoMsg(_ => Some("Компания зарегистрирована! Загрузите документы для прохождения проверки."))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onAddVehicle = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/fleet/vehicles",
+      ~token=Some(s.token),
+      ~body=Some({
+        "vehicle_kind": "tractor",
+        "brand_model": vehBrand,
+        "plate_number": vehPlate,
+        "body_type": vehBody,
+        "capacity_tons": 20.0,
+        "volume_m3": 90.0,
+        "ownership_basis": vehOwner,
+        "owner_name": s.organization.name,
+        "intl_permits": ["RU", "CN-C"],
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Автомобиль добавлен в профиль автопарка"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onAddDriver = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/fleet/drivers",
+      ~token=Some(s.token),
+      ~body=Some({
+        "full_name": drvName,
+        "iin": drvIin,
+        "phone": drvPhone,
+        "license_number": drvLic,
+        "license_categories": ["B", "C", "CE"],
+        "license_expires_at": drvExp,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Водитель добавлен в профиль компании"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onUploadDoc = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/documents/upload-url",
+      ~token=Some(s.token),
+      ~body=Some({
+        "category": "verification",
+        "doc_type": "vehicle_registration",
+        "title": docTitle,
+        "filename": docFile,
+        "mime_type": "application/pdf",
+        "expires_at": docExp,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Слот PS Cloud S3 (object.pscloud.io) создан, документ сохранён с 5-летним сроком хранения."))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onModerate = async (status: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/admin/verifications/" ++ s.organization.id,
+      ~token=Some(s.token),
+      ~body=Some({"status": status, "note": modNote == "" ? Nullable.null : Nullable.make(modNote)}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let updatedOrg = Schemas.parseOrganizationJson(raw)
+      setSession(_ => Some({...s, organization: updatedOrg}))
+      setInfoMsg(_ => Some("Статус проверки обновлён: " ++ Domain.verificationLabelRu(updatedOrg.verification_status)))
+    }
+  }
 
   <div className="app-wrap">
     <header className="header">
       <div>
         <h1> {React.string("ГРУЗ.КОМ")} </h1>
         <p className="muted">
-          {React.string("Sprint 0 • Gleam (BEAM) + ReScript + PostgreSQL 18")}
+          {React.string("Sprint 1 • Gleam (BEAM) + ReScript 12 + PostgreSQL + PS Cloud S3")}
         </p>
       </div>
-      <span className="badge"> {React.string("✓ Типобезопасный монорепозиторий")} </span>
+      {switch session {
+      | None => <span className="badge badge-neutral"> {React.string("Не авторизован")} </span>
+      | Some(s) =>
+        <div className="row">
+          <span className="badge">
+            {React.string(
+              s.organization.name ++
+              " • " ++
+              Domain.verificationLabelRu(s.organization.verification_status),
+            )}
+          </span>
+          <button
+            className="btn btn-outline"
+            onClick={_ => {
+              setSession(_ => None)
+              setInfoMsg(_ => None)
+            }}>
+            {React.string("Выйти")}
+          </button>
+        </div>
+      }}
     </header>
 
-    <section>
-      <h2 style={{marginBottom: "12px", fontSize: "16px"}}>
-        {React.string("Биржа грузов (live из Gleam API /api/v1/cargos)")}
-      </h2>
-      {switch cargosState {
-      | Loading => <div className="card"> {React.string("Загрузка заявок...")} </div>
-      | Failed(msg) => <div className="card"> {React.string(msg)} </div>
-      | Loaded(items) =>
-        items
-        ->Array.map((cargo: Domain.cargoSummary) =>
-          <article key={cargo.id} className="card">
-            <div className="row">
-              <strong>
-                {React.string(cargo.origin_city ++ " → " ++ cargo.destination_city)}
-              </strong>
-              <strong> {React.string(Domain.formatKzt(cargo.price_kzt))} </strong>
+    {switch errorMsg {
+    | Some(err) => <div className="alert alert-error"> {React.string(err)} </div>
+    | None => React.null
+    }}
+    {switch infoMsg {
+    | Some(msg) => <div className="alert alert-info"> {React.string(msg)} </div>
+    | None => React.null
+    }}
+
+    {switch session {
+    | None =>
+      <div className="card" style={{maxWidth: "560px", margin: "0 auto"}}>
+        <div className="tabs">
+          <button
+            className={"tab-btn " ++ (authMode == Login ? "active" : "")}
+            onClick={_ => setAuthMode(_ => Login)}>
+            {React.string("Вход")}
+          </button>
+          <button
+            className={"tab-btn " ++ (authMode == Register ? "active" : "")}
+            onClick={_ => setAuthMode(_ => Register)}>
+            {React.string("Регистрация компании (БИН/ИИН)")}
+          </button>
+        </div>
+
+        {switch authMode {
+        | Login =>
+          <form onSubmit={e => {let _ = onLogin(e)}}>
+            <div className="alert alert-info">
+              {React.string("Демо-перевозчик: +77773194420 / demo1234 (запустите make backend-run)")}
             </div>
-            <p className="muted">
-              {React.string(
-                cargo.cargo_name ++
-                " • " ++
-                Float.toString(cargo.weight_tons) ++
-                " т • " ++
-                cargo.shipper_name ++
-                " (" ++
-                Domain.verificationLabelRu(cargo.shipper_verification) ++ ")",
-              )}
-            </p>
-          </article>
-        )
-        ->React.array
-      }}
-    </section>
+            <div className="field">
+              <label> {React.string("Телефон или Email")} </label>
+              <input
+                className="input"
+                value={loginId}
+                onChange={e => setLoginId(_ => JsxEvent.Form.target(e)["value"])}
+              />
+            </div>
+            <div className="field">
+              <label> {React.string("Пароль")} </label>
+              <input
+                className="input"
+                type_="password"
+                value={loginPass}
+                onChange={e => setLoginPass(_ => JsxEvent.Form.target(e)["value"])}
+              />
+            </div>
+            <button className="btn btn-primary" type_="submit"> {React.string("Войти")} </button>
+          </form>
+        | Register =>
+          <form onSubmit={e => {let _ = onRegister(e)}}>
+            <div className="grid-2">
+              <div className="field">
+                <label> {React.string("Форма")} </label>
+                <select
+                  className="select"
+                  value={regLegalForm}
+                  onChange={e => setRegLegalForm(_ => JsxEvent.Form.target(e)["value"])}>
+                  <option value="TOO"> {React.string("ТОО")} </option>
+                  <option value="IP"> {React.string("ИП")} </option>
+                  <option value="AO"> {React.string("АО")} </option>
+                  <option value="INDIVIDUAL"> {React.string("Физ. лицо")} </option>
+                </select>
+              </div>
+              <div className="field">
+                <label> {React.string("БИН / ИИН (12 цифр, контр. сумма РК)")} </label>
+                <input
+                  className="input"
+                  value={regBin}
+                  onChange={e => setRegBin(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label> {React.string("Наименование компании")} </label>
+              <input
+                className="input"
+                value={regCompany}
+                onChange={e => setRegCompany(_ => JsxEvent.Form.target(e)["value"])}
+              />
+            </div>
+            <div className="field">
+              <label> {React.string("Роль на платформе (прозрачное обозначение)")} </label>
+              <select
+                className="select"
+                value={regRole}
+                onChange={e => setRegRole(_ => JsxEvent.Form.target(e)["value"])}>
+                <option value="direct_shipper"> {React.string("Прямой грузовладелец")} </option>
+                <option value="transport_company"> {React.string("Транспортная компания")} </option>
+                <option value="vehicle_owner"> {React.string("Собственник ТС")} </option>
+                <option value="freight_forwarder"> {React.string("Экспедитор")} </option>
+                <option value="logistics_intermediary"> {React.string("Логистический посредник")} </option>
+                <option value="customs_broker"> {React.string("Таможенный брокер")} </option>
+              </select>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label> {React.string("ФИО представителя")} </label>
+                <input
+                  className="input"
+                  value={regFullName}
+                  onChange={e => setRegFullName(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="field">
+                <label> {React.string("Телефон")} </label>
+                <input
+                  className="input"
+                  value={regPhone}
+                  onChange={e => setRegPhone(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label> {React.string("Email")} </label>
+                <input
+                  className="input"
+                  value={regEmail}
+                  onChange={e => setRegEmail(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="field">
+                <label> {React.string("Пароль (от 8 символов)")} </label>
+                <input
+                  className="input"
+                  type_="password"
+                  value={regPass}
+                  onChange={e => setRegPass(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label style={{display: "flex", gap: "8px", alignItems: "center", cursor: "pointer"}}>
+                <input
+                  type_="checkbox"
+                  checked={regConsent}
+                  onChange={e => setRegConsent(_ => JsxEvent.Form.target(e)["checked"])}
+                />
+                {React.string("Согласен на обработку персональных данных (Закон РК)")}
+              </label>
+            </div>
+            <button className="btn btn-emerald" type_="submit">
+              {React.string("Зарегистрировать компанию")}
+            </button>
+          </form>
+        }}
+      </div>
+    | Some(s) =>
+      <div>
+        <div className="tabs">
+          <button
+            className={"tab-btn " ++ (tab == Profile ? "active" : "")}
+            onClick={_ => setTab(_ => Profile)}>
+            {React.string("Профиль и Проверка")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Vehicles ? "active" : "")}
+            onClick={_ => setTab(_ => Vehicles)}>
+            {React.string("Мои автомобили (" ++ Int.toString(Array.length(vehicles)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Drivers ? "active" : "")}
+            onClick={_ => setTab(_ => Drivers)}>
+            {React.string("Мои водители (" ++ Int.toString(Array.length(drivers)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Calendar ? "active" : "")}
+            onClick={_ => setTab(_ => Calendar)}>
+            {React.string("Календарь (" ++ Int.toString(Array.length(calendarEntries)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Cargos ? "active" : "")}
+            onClick={_ => setTab(_ => Cargos)}>
+            {React.string("Биржа грузов (" ++ Int.toString(Array.length(cargos)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Trucks ? "active" : "")}
+            onClick={_ => setTab(_ => Trucks)}>
+            {React.string("Свободный транспорт (" ++ Int.toString(Array.length(trucks)) ++ ")")}
+          </button>
+        </div>
+
+        {switch tab {
+        | Profile =>
+          <div className="grid-2">
+            <div>
+              <div className="card">
+                <div className="row">
+                  <strong> {React.string(s.organization.name)} </strong>
+                  <span className="badge">
+                    {React.string(Domain.verificationLabelRu(s.organization.verification_status))}
+                  </span>
+                </div>
+                <p className="muted">
+                  {React.string(
+                    Domain.roleLabelRu(s.organization.role_type) ++
+                    " • БИН/ИИН " ++
+                    s.organization.bin_iin,
+                  )}
+                </p>
+                <p className="muted" style={{marginTop: "10px", fontSize: "12px"}}>
+                  {React.string(
+                    "Примечание (Раздел 3.4 ТЗ): отметка «Проверен» означает прохождение внутренней проверки платформы «Груз.ком» и не является государственной аккредитацией.",
+                  )}
+                </p>
+              </div>
+
+              <div className="card">
+                <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                  {React.string("Документы в PS Cloud S3 (хранение ≥ 5 лет)")}
+                </h3>
+                {documents
+                ->Array.map((doc: Domain.documentRecord) =>
+                  <div
+                    key={doc.id}
+                    style={{
+                      padding: "10px 0",
+                      borderBottom: "1px solid #f1f5f9",
+                    }}>
+                    <div className="row">
+                      <strong> {React.string(doc.title)} </strong>
+                      <span className="badge badge-neutral">
+                        {React.string("до " ++ doc.retention_until)}
+                      </span>
+                    </div>
+                    <p className="muted">
+                      {React.string(doc.s3_bucket ++ "/" ++ doc.s3_key)}
+                    </p>
+                  </div>
+                )
+                ->React.array}
+              </div>
+            </div>
+
+            <div>
+              <form className="card" onSubmit={e => {let _ = onUploadDoc(e, s)}}>
+                <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                  {React.string("Загрузить документ (PS Cloud S3)")}
+                </h3>
+                <div className="field">
+                  <label> {React.string("Название документа")} </label>
+                  <input
+                    className="input"
+                    value={docTitle}
+                    onChange={e => setDocTitle(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Имя файла")} </label>
+                  <input
+                    className="input"
+                    value={docFile}
+                    onChange={e => setDocFile(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Срок действия (для автоконтроля)")} </label>
+                  <input
+                    className="input"
+                    type_="date"
+                    value={docExp}
+                    onChange={e => setDocExp(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <button className="btn btn-primary" type_="submit">
+                  {React.string("Запросить PS Cloud S3 upload URL")}
+                </button>
+              </form>
+
+              <div className="card">
+                <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                  {React.string("Панель модерации (демо админа)")}
+                </h3>
+                <div className="field">
+                  <label> {React.string("Комментарий (обязателен при отказе/обновлении)")} </label>
+                  <input
+                    className="input"
+                    value={modNote}
+                    placeholder="Например: загрузите актуальный приказ руководителя"
+                    onChange={e => setModNote(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="row">
+                  <button
+                    className="btn btn-emerald"
+                    onClick={_ => {let _ = onModerate("verified", s)}}>
+                    {React.string("Подтвердить (Проверен)")}
+                  </button>
+                  <button
+                    className="btn btn-outline"
+                    onClick={_ => {let _ = onModerate("update_required", s)}}>
+                    {React.string("Запросить обновление")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        | Vehicles =>
+          <div className="grid-2">
+            <div>
+              {vehicles
+              ->Array.map((v: Domain.vehicle) =>
+                <div key={v.id} className="card">
+                  <div className="row">
+                    <strong> {React.string(v.brand_model ++ " (" ++ v.plate_number ++ ")")} </strong>
+                    <span className="badge">
+                      {React.string(Domain.verificationLabelRu(v.verification_status))}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    {React.string(
+                      v.body_type ++
+                      " • " ++
+                      Float.toString(v.capacity_tons) ++
+                      " т / " ++
+                      Float.toString(v.volume_m3) ++
+                      " м³ • Основание: " ++
+                      v.ownership_basis,
+                    )}
+                  </p>
+                </div>
+              )
+              ->React.array}
+            </div>
+            <form className="card" onSubmit={e => {let _ = onAddVehicle(e, s)}}>
+              <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                {React.string("Добавить автомобиль")}
+              </h3>
+              <div className="field">
+                <label> {React.string("Марка и модель")} </label>
+                <input
+                  className="input"
+                  value={vehBrand}
+                  onChange={e => setVehBrand(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="field">
+                <label> {React.string("Госномер")} </label>
+                <input
+                  className="input"
+                  value={vehPlate}
+                  onChange={e => setVehPlate(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("Кузов")} </label>
+                  <select
+                    className="select"
+                    value={vehBody}
+                    onChange={e => setVehBody(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="tent"> {React.string("Тент")} </option>
+                    <option value="reefer"> {React.string("Рефрижератор")} </option>
+                    <option value="isotherm"> {React.string("Изотерм")} </option>
+                    <option value="flatbed"> {React.string("Бортовой")} </option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label> {React.string("Основание владения")} </label>
+                  <select
+                    className="select"
+                    value={vehOwner}
+                    onChange={e => setVehOwner(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="owned"> {React.string("Собственность")} </option>
+                    <option value="leased"> {React.string("Лизинг")} </option>
+                    <option value="rented"> {React.string("Аренда")} </option>
+                  </select>
+                </div>
+              </div>
+              <button className="btn btn-primary" type_="submit">
+                {React.string("Сохранить в автопарк")}
+              </button>
+            </form>
+          </div>
+
+        | Drivers =>
+          <div className="grid-2">
+            <div>
+              {drivers
+              ->Array.map((d: Domain.driver) =>
+                <div key={d.id} className="card">
+                  <div className="row">
+                    <strong> {React.string(d.full_name)} </strong>
+                    <span className="badge">
+                      {React.string(Domain.verificationLabelRu(d.verification_status))}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    {React.string(
+                      "ИИН " ++
+                      d.iin ++
+                      " • " ++
+                      d.phone ++
+                      " • ВУ " ++
+                      d.license_number ++
+                      " (до " ++
+                      d.license_expires_at ++ ")",
+                    )}
+                  </p>
+                </div>
+              )
+              ->React.array}
+            </div>
+            <form className="card" onSubmit={e => {let _ = onAddDriver(e, s)}}>
+              <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                {React.string("Добавить водителя")}
+              </h3>
+              <div className="field">
+                <label> {React.string("ФИО")} </label>
+                <input
+                  className="input"
+                  value={drvName}
+                  onChange={e => setDrvName(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("ИИН (12 цифр)")} </label>
+                  <input
+                    className="input"
+                    value={drvIin}
+                    onChange={e => setDrvIin(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Телефон")} </label>
+                  <input
+                    className="input"
+                    value={drvPhone}
+                    onChange={e => setDrvPhone(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("Номер ВУ")} </label>
+                  <input
+                    className="input"
+                    value={drvLic}
+                    onChange={e => setDrvLic(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Срок действия ВУ")} </label>
+                  <input
+                    className="input"
+                    type_="date"
+                    value={drvExp}
+                    onChange={e => setDrvExp(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+              </div>
+              <button className="btn btn-primary" type_="submit">
+                {React.string("Добавить водителя")}
+              </button>
+            </form>
+          </div>
+
+        | Calendar =>
+          <div className="grid-2">
+            <div>
+              {calendarEntries
+              ->Array.map((entry: Domain.calendarEntry) =>
+                <div key={entry.id} className="card">
+                  <div className="row">
+                    <strong> {React.string("Статус: " ++ entry.status)} </strong>
+                    <span className="badge badge-neutral">
+                      {React.string(entry.starts_at ++ " → " ++ entry.ends_at)}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    {React.string(entry.note->Option.getOr("Без комментария"))}
+                  </p>
+                </div>
+              )
+              ->React.array}
+            </div>
+            <form className="card" onSubmit={e => {let _ = onAddCalendar(e, s)}}>
+              <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                {React.string("Добавить слот доступности автопарка")}
+              </h3>
+              <div className="field">
+                <label> {React.string("Статус ТС")} </label>
+                <select
+                  className="select"
+                  value={calStatus}
+                  onChange={e => setCalStatus(_ => JsxEvent.Form.target(e)["value"])}>
+                  <option value="free"> {React.string("Свободен")} </option>
+                  <option value="assigned"> {React.string("Назначен на рейс")} </option>
+                  <option value="in_transit"> {React.string("В пути")} </option>
+                  <option value="repair"> {React.string("На ремонте")} </option>
+                </select>
+              </div>
+              <div className="field">
+                <label> {React.string("Комментарий")} </label>
+                <input
+                  className="input"
+                  value={calNote}
+                  onChange={e => setCalNote(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <button className="btn btn-primary" type_="submit">
+                {React.string("Сохранить в календарь")}
+              </button>
+            </form>
+          </div>
+
+        | Cargos =>
+          <div className="grid-2">
+            <div>
+              <div className="card">
+                <div className="row">
+                  <strong> {React.string("PostGIS Автоподбор и Обратные загрузки")} </strong>
+                  <div className="row">
+                    <select
+                      className="select"
+                      style={{width: "150px"}}
+                      value={matchCity}
+                      onChange={e => setMatchCity(_ => JsxEvent.Form.target(e)["value"])}>
+                      <option value="Алматы"> {React.string("Алматы")} </option>
+                      <option value="Москва"> {React.string("Москва")} </option>
+                      <option value="Астана"> {React.string("Астана")} </option>
+                      <option value="Шымкент"> {React.string("Шымкент")} </option>
+                    </select>
+                    <button
+                      className="btn btn-emerald"
+                      onClick={_ => {let _ = onRunMatch()}}>
+                      {React.string("Подобрать")}
+                    </button>
+                  </div>
+                </div>
+                {matches
+                ->Array.map((m: Domain.matchedCargo) =>
+                  <div
+                    key={m.cargo.id}
+                    style={{paddingTop: "10px", marginTop: "10px", borderTop: "1px solid #f1f5f9"}}>
+                    <div className="row">
+                      <strong>
+                        {React.string(m.cargo.origin_city ++ " → " ++ m.cargo.destination_city)}
+                      </strong>
+                      <span className="badge">
+                        {React.string("Совпадение " ++ Int.toString(m.match_score) ++ "%")}
+                      </span>
+                    </div>
+                    <p className="muted">
+                      {React.string(
+                        m.reason ++
+                        " • До загрузки: " ++
+                        Float.toString(m.distance_to_origin_km) ++ " км",
+                      )}
+                    </p>
+                  </div>
+                )
+                ->React.array}
+              </div>
+
+              {cargos
+              ->Array.map((cargo: Domain.cargoSummary) =>
+                <article key={cargo.id} className="card">
+                  <div className="row">
+                    <strong>
+                      {React.string(cargo.origin_city ++ " → " ++ cargo.destination_city)}
+                    </strong>
+                    <strong> {React.string(Domain.formatKzt(cargo.price_kzt))} </strong>
+                  </div>
+                  <p className="muted">
+                    {React.string(
+                      cargo.cargo_name ++
+                      " • " ++
+                      Float.toString(cargo.weight_tons) ++
+                      " т • " ++
+                      cargo.shipper_name ++
+                      " (" ++
+                      Domain.verificationLabelRu(cargo.shipper_verification) ++ ")",
+                    )}
+                  </p>
+                </article>
+              )
+              ->React.array}
+            </div>
+
+            <form className="card" onSubmit={e => {let _ = onPostCargo(e, s)}}>
+              <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                {React.string("Опубликовать груз (PostgreSQL + PostGIS)")}
+              </h3>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("Откуда")} </label>
+                  <input
+                    className="input"
+                    value={cargoOrigin}
+                    onChange={e => setCargoOrigin(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Куда")} </label>
+                  <input
+                    className="input"
+                    value={cargoDest}
+                    onChange={e => setCargoDest(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label> {React.string("Наименование груза")} </label>
+                <input
+                  className="input"
+                  value={cargoName}
+                  onChange={e => setCargoName(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("Коридор")} </label>
+                  <select
+                    className="select"
+                    value={cargoCorridor}
+                    onChange={e => setCargoCorridor(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="KZ-CN"> {React.string("KZ-CN")} </option>
+                    <option value="KZ-RU"> {React.string("KZ-RU")} </option>
+                    <option value="RU-KZ"> {React.string("RU-KZ (обратка)")} </option>
+                    <option value="KZ-UZ"> {React.string("KZ-UZ")} </option>
+                    <option value="KZ"> {React.string("По РК")} </option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label> {React.string("Стоимость (₸) / Модель")} </label>
+                  <div className="row" style={{flexWrap: "nowrap"}}>
+                    <input
+                      className="input"
+                      value={cargoPrice}
+                      onChange={e => setCargoPrice(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                    <select
+                      className="select"
+                      style={{width: "100px"}}
+                      value={cargoModel}
+                      onChange={e => setCargoModel(_ => JsxEvent.Form.target(e)["value"])}>
+                      <option value="SAFE"> {React.string("SAFE")} </option>
+                      <option value="FREE"> {React.string("FREE")} </option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <button className="btn btn-primary" type_="submit">
+                {React.string("Опубликовать груз")}
+              </button>
+            </form>
+          </div>
+
+        | Trucks =>
+          <div className="grid-2">
+            <div>
+              {trucks
+              ->Array.map((t: Domain.truckAvailability) =>
+                <article key={t.id} className="card">
+                  <div className="row">
+                    <strong>
+                      {React.string(t.vehicle_label ++ " (" ++ t.plate_number ++ ")")}
+                    </strong>
+                    <span className="badge">
+                      {React.string(Domain.verificationLabelRu(t.carrier_verification))}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    {React.string(
+                      "Локация: " ++
+                      t.location_city ++
+                      " • с " ++
+                      t.available_from ++
+                      " • " ++
+                      t.carrier_name,
+                    )}
+                  </p>
+                </article>
+              )
+              ->React.array}
+            </div>
+            <form className="card" onSubmit={e => {let _ = onPostTruck(e, s)}}>
+              <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                {React.string("Разместить свободную машину (без повторного ввода)")}
+              </h3>
+              <div className="field">
+                <label> {React.string("Город нахождения")} </label>
+                <input
+                  className="input"
+                  value={truckCity}
+                  onChange={e => setTruckCity(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <div className="field">
+                <label> {React.string("Свободна с даты")} </label>
+                <input
+                  className="input"
+                  type_="date"
+                  value={truckDate}
+                  onChange={e => setTruckDate(_ => JsxEvent.Form.target(e)["value"])}
+                />
+              </div>
+              <button className="btn btn-emerald" type_="submit">
+                {React.string("Опубликовать свободное ТС")}
+              </button>
+            </form>
+          </div>
+        }}
+      </div>
+    }}
   </div>
 }

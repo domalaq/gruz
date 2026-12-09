@@ -1,0 +1,836 @@
+//// Unified Store backed by live PostgreSQL 18 (`pog`) when DATABASE_URL is connected,
+//// with an OTP Actor in-memory fallback for zero-DB unit tests & offline dev.
+
+import gleam/dict.{type Dict}
+import gleam/erlang/process.{type Subject}
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
+import gleam/string
+import gruz/auth/security
+import gruz/db/pg_repo.{type NewCargoInput, type NewTruckInput}
+import gruz/domain/document.{type DocumentRecord, DocumentRecord}
+import gruz/domain/exchange.{
+  type CalendarEntry, type MatchedCargo, type TruckAvailability, CalendarEntry,
+  TruckAvailability,
+}
+import gruz/domain/fleet.{type Driver, type Vehicle, Driver, Vehicle}
+import gruz/domain/matching.{type MatchCriteria}
+import gruz/domain/organization.{
+  type LegalForm, type Organization, type OrganizationRole, type UserProfile,
+  Organization, UserProfile,
+}
+import gruz/domain/settlement
+import gruz/domain/shipment.{type CargoSummary, CargoSummary}
+import gruz/domain/verification.{type VerificationStatus}
+import pog
+
+pub type StoredUser {
+  StoredUser(profile: UserProfile, password_hash: String)
+}
+
+pub type StoreState {
+  StoreState(
+    pg: Option(pog.Connection),
+    orgs: Dict(String, Organization),
+    users: Dict(String, StoredUser),
+    vehicles: List(Vehicle),
+    drivers: List(Driver),
+    calendar: List(CalendarEntry),
+    documents: List(DocumentRecord),
+    cargos: List(CargoSummary),
+    trucks: List(TruckAvailability),
+  )
+}
+
+pub type RegisterInput {
+  RegisterInput(
+    legal_form: LegalForm,
+    bin_iin: String,
+    company_name: String,
+    role_type: OrganizationRole,
+    full_name: String,
+    phone: String,
+    email: Option(String),
+    password: String,
+  )
+}
+
+pub type Message {
+  Register(
+    input: RegisterInput,
+    reply: Subject(Result(#(UserProfile, Organization), String)),
+  )
+  Authenticate(
+    identifier: String,
+    password: String,
+    reply: Subject(Result(#(UserProfile, Organization), String)),
+  )
+  GetSession(
+    user_id: String,
+    reply: Subject(Result(#(UserProfile, Organization), Nil)),
+  )
+  ListVehicles(org_id: String, reply: Subject(List(Vehicle)))
+  AddVehicle(vehicle: Vehicle, reply: Subject(Result(Vehicle, String)))
+  ListDrivers(org_id: String, reply: Subject(List(Driver)))
+  AddDriver(driver: Driver, reply: Subject(Result(Driver, String)))
+  ListCalendar(org_id: String, reply: Subject(List(CalendarEntry)))
+  AddCalendarEntry(
+    entry: CalendarEntry,
+    reply: Subject(Result(CalendarEntry, String)),
+  )
+  ListDocuments(org_id: String, reply: Subject(List(DocumentRecord)))
+  AddDocument(
+    doc: DocumentRecord,
+    reply: Subject(Result(DocumentRecord, String)),
+  )
+  ModerateOrg(
+    org_id: String,
+    status: VerificationStatus,
+    note: Option(String),
+    reply: Subject(Result(Organization, String)),
+  )
+  ListCargos(reply: Subject(List(CargoSummary)))
+  AddCargo(input: NewCargoInput, reply: Subject(Result(CargoSummary, String)))
+  ListTrucks(reply: Subject(List(TruckAvailability)))
+  AddTruck(
+    input: NewTruckInput,
+    reply: Subject(Result(TruckAvailability, String)),
+  )
+  MatchBackhaul(criteria: MatchCriteria, reply: Subject(List(MatchedCargo)))
+}
+
+pub type Store =
+  Subject(Message)
+
+pub fn start(pg: Option(pog.Connection)) -> Result(Store, actor.StartError) {
+  let initial = seeded_state(pg)
+  case actor.new(initial) |> actor.on_message(handle_message) |> actor.start {
+    Ok(started) -> Ok(started.data)
+    Error(err) -> Error(err)
+  }
+}
+
+pub fn register(
+  store: Store,
+  input: RegisterInput,
+) -> Result(#(UserProfile, Organization), String) {
+  process.call(store, 5000, fn(reply) { Register(input:, reply:) })
+}
+
+pub fn authenticate(
+  store: Store,
+  identifier: String,
+  password: String,
+) -> Result(#(UserProfile, Organization), String) {
+  process.call(store, 5000, fn(reply) {
+    Authenticate(identifier:, password:, reply:)
+  })
+}
+
+pub fn get_session(
+  store: Store,
+  user_id: String,
+) -> Result(#(UserProfile, Organization), Nil) {
+  process.call(store, 5000, fn(reply) { GetSession(user_id:, reply:) })
+}
+
+pub fn list_vehicles(store: Store, org_id: String) -> List(Vehicle) {
+  process.call(store, 5000, fn(reply) { ListVehicles(org_id:, reply:) })
+}
+
+pub fn add_vehicle(store: Store, vehicle: Vehicle) -> Result(Vehicle, String) {
+  process.call(store, 5000, fn(reply) { AddVehicle(vehicle:, reply:) })
+}
+
+pub fn list_drivers(store: Store, org_id: String) -> List(Driver) {
+  process.call(store, 5000, fn(reply) { ListDrivers(org_id:, reply:) })
+}
+
+pub fn add_driver(store: Store, driver: Driver) -> Result(Driver, String) {
+  process.call(store, 5000, fn(reply) { AddDriver(driver:, reply:) })
+}
+
+pub fn list_calendar(store: Store, org_id: String) -> List(CalendarEntry) {
+  process.call(store, 5000, fn(reply) { ListCalendar(org_id:, reply:) })
+}
+
+pub fn add_calendar_entry(
+  store: Store,
+  entry: CalendarEntry,
+) -> Result(CalendarEntry, String) {
+  process.call(store, 5000, fn(reply) { AddCalendarEntry(entry:, reply:) })
+}
+
+pub fn list_documents(store: Store, org_id: String) -> List(DocumentRecord) {
+  process.call(store, 5000, fn(reply) { ListDocuments(org_id:, reply:) })
+}
+
+pub fn add_document(
+  store: Store,
+  doc: DocumentRecord,
+) -> Result(DocumentRecord, String) {
+  process.call(store, 5000, fn(reply) { AddDocument(doc:, reply:) })
+}
+
+pub fn moderate_org(
+  store: Store,
+  org_id: String,
+  status: VerificationStatus,
+  note: Option(String),
+) -> Result(Organization, String) {
+  process.call(store, 5000, fn(reply) {
+    ModerateOrg(org_id:, status:, note:, reply:)
+  })
+}
+
+pub fn list_cargos(store: Store) -> List(CargoSummary) {
+  process.call(store, 5000, fn(reply) { ListCargos(reply:) })
+}
+
+pub fn add_cargo(
+  store: Store,
+  input: NewCargoInput,
+) -> Result(CargoSummary, String) {
+  process.call(store, 5000, fn(reply) { AddCargo(input:, reply:) })
+}
+
+pub fn list_trucks(store: Store) -> List(TruckAvailability) {
+  process.call(store, 5000, fn(reply) { ListTrucks(reply:) })
+}
+
+pub fn add_truck(
+  store: Store,
+  input: NewTruckInput,
+) -> Result(TruckAvailability, String) {
+  process.call(store, 5000, fn(reply) { AddTruck(input:, reply:) })
+}
+
+pub fn match_backhaul(
+  store: Store,
+  criteria: MatchCriteria,
+) -> List(MatchedCargo) {
+  process.call(store, 5000, fn(reply) { MatchBackhaul(criteria:, reply:) })
+}
+
+fn handle_message(
+  state: StoreState,
+  msg: Message,
+) -> actor.Next(StoreState, Message) {
+  case msg {
+    Register(input, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          let res =
+            pg_repo.register_org_and_user(
+              conn,
+              input.legal_form,
+              input.bin_iin,
+              input.company_name,
+              input.role_type,
+              input.full_name,
+              input.phone,
+              input.email,
+              input.password,
+            )
+          process.send(reply, res)
+          actor.continue(state)
+        }
+        None -> handle_mem_register(state, input, reply)
+      }
+
+    Authenticate(identifier, password, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.authenticate_user(conn, identifier, password),
+          )
+          actor.continue(state)
+        }
+        None -> handle_mem_auth(state, identifier, password, reply)
+      }
+
+    GetSession(user_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.get_session_by_user_id(conn, user_id))
+          actor.continue(state)
+        }
+        None -> {
+          let res = case dict.get(state.users, user_id) {
+            Ok(stored) ->
+              case dict.get(state.orgs, stored.profile.organization_id) {
+                Ok(org) -> Ok(#(stored.profile, org))
+                Error(Nil) -> Error(Nil)
+              }
+            Error(Nil) -> Error(Nil)
+          }
+          process.send(reply, res)
+          actor.continue(state)
+        }
+      }
+
+    ListVehicles(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_vehicles(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.vehicles, fn(v) { v.organization_id == org_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AddVehicle(vehicle, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_vehicle(conn, vehicle))
+          actor.continue(state)
+        }
+        None -> {
+          let next = StoreState(..state, vehicles: [vehicle, ..state.vehicles])
+          process.send(reply, Ok(vehicle))
+          actor.continue(next)
+        }
+      }
+
+    ListDrivers(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_drivers(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.drivers, fn(d) { d.organization_id == org_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AddDriver(driver, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_driver(conn, driver))
+          actor.continue(state)
+        }
+        None -> {
+          let next = StoreState(..state, drivers: [driver, ..state.drivers])
+          process.send(reply, Ok(driver))
+          actor.continue(next)
+        }
+      }
+
+    ListCalendar(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_calendar(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let org_veh_ids =
+            state.vehicles
+            |> list.filter(fn(v) { v.organization_id == org_id })
+            |> list.map(fn(v) { v.id })
+          let items =
+            list.filter(state.calendar, fn(e) {
+              list.contains(org_veh_ids, e.vehicle_id)
+            })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AddCalendarEntry(entry, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_calendar_entry(conn, entry))
+          actor.continue(state)
+        }
+        None -> {
+          let next = StoreState(..state, calendar: [entry, ..state.calendar])
+          process.send(reply, Ok(entry))
+          actor.continue(next)
+        }
+      }
+
+    ListDocuments(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_documents(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.documents, fn(d) { d.organization_id == org_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AddDocument(doc, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          let zero_sha = string.repeat("0", 64)
+          process.send(reply, pg_repo.insert_document(conn, doc, zero_sha))
+          actor.continue(state)
+        }
+        None -> {
+          let updated_orgs = case dict.get(state.orgs, doc.organization_id) {
+            Ok(org) if org.verification_status == verification.Unverified ->
+              dict.insert(
+                state.orgs,
+                org.id,
+                Organization(
+                  ..org,
+                  verification_status: verification.DocumentsUploaded,
+                ),
+              )
+            _ -> state.orgs
+          }
+          let next =
+            StoreState(..state, orgs: updated_orgs, documents: [
+              doc,
+              ..state.documents
+            ])
+          process.send(reply, Ok(doc))
+          actor.continue(next)
+        }
+      }
+
+    ModerateOrg(org_id, status, note, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.moderate_organization(conn, org_id, status, note),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case dict.get(state.orgs, org_id) {
+            Error(Nil) -> {
+              process.send(reply, Error("Организация не найдена"))
+              actor.continue(state)
+            }
+            Ok(org) -> {
+              let updated =
+                Organization(
+                  ..org,
+                  verification_status: status,
+                  verification_note: note,
+                )
+              let next =
+                StoreState(
+                  ..state,
+                  orgs: dict.insert(state.orgs, org_id, updated),
+                )
+              process.send(reply, Ok(updated))
+              actor.continue(next)
+            }
+          }
+        }
+      }
+
+    ListCargos(reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_cargos(conn))
+          actor.continue(state)
+        }
+        None -> {
+          process.send(reply, state.cargos)
+          actor.continue(state)
+        }
+      }
+
+    AddCargo(input, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_cargo(conn, input))
+          actor.continue(state)
+        }
+        None -> {
+          let org = dict.get(state.orgs, input.shipper_org_id)
+          let shipper_name = case org {
+            Ok(o) -> o.name
+            Error(Nil) -> "Заказчик"
+          }
+          let shipper_ver = case org {
+            Ok(o) -> o.verification_status
+            Error(Nil) -> verification.Unverified
+          }
+          let cargo =
+            CargoSummary(
+              id: security.random_id("crg"),
+              code: "CRG-2026-"
+                <> string.uppercase(string.slice(security.random_id(""), 1, 5)),
+              origin_city: input.origin_city,
+              destination_city: input.destination_city,
+              corridor: input.corridor,
+              cargo_name: input.cargo_name,
+              weight_tons: input.weight_tons,
+              body_type: input.body_type,
+              price_kzt: input.price_kzt,
+              payment_model: input.payment_model,
+              shipper_name:,
+              shipper_verification: shipper_ver,
+              is_backhaul: list.contains(
+                ["RU-KZ", "CN-KZ", "UZ-KZ"],
+                input.corridor,
+              ),
+            )
+          let next = StoreState(..state, cargos: [cargo, ..state.cargos])
+          process.send(reply, Ok(cargo))
+          actor.continue(next)
+        }
+      }
+
+    ListTrucks(reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_trucks(conn))
+          actor.continue(state)
+        }
+        None -> {
+          process.send(reply, state.trucks)
+          actor.continue(state)
+        }
+      }
+
+    AddTruck(input, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_truck(conn, input))
+          actor.continue(state)
+        }
+        None -> {
+          let maybe_veh =
+            list.find(state.vehicles, fn(v) { v.id == input.vehicle_id })
+          case maybe_veh {
+            Error(Nil) -> {
+              process.send(reply, Error("Автомобиль не найден в автопарке"))
+              actor.continue(state)
+            }
+            Ok(v) -> {
+              let org = dict.get(state.orgs, input.carrier_org_id)
+              let carrier_name = case org {
+                Ok(o) -> o.name
+                Error(Nil) -> v.owner_name
+              }
+              let carrier_ver = case org {
+                Ok(o) -> o.verification_status
+                Error(Nil) -> v.verification_status
+              }
+              let trk =
+                TruckAvailability(
+                  id: security.random_id("trk"),
+                  carrier_org_id: input.carrier_org_id,
+                  carrier_name:,
+                  carrier_verification: carrier_ver,
+                  vehicle_id: v.id,
+                  vehicle_label: v.brand_model,
+                  plate_number: v.plate_number,
+                  body_type: v.body_type,
+                  capacity_tons: v.capacity_tons,
+                  volume_m3: v.volume_m3,
+                  location_city: input.location_city,
+                  desired_directions: input.desired_directions,
+                  available_from: input.available_from,
+                  backhaul_ready: input.backhaul_ready,
+                  status: "active",
+                )
+              let next = StoreState(..state, trucks: [trk, ..state.trucks])
+              process.send(reply, Ok(trk))
+              actor.continue(next)
+            }
+          }
+        }
+      }
+
+    MatchBackhaul(criteria, reply) -> {
+      let candidates = case state.pg {
+        Some(conn) ->
+          pg_repo.find_cargos_with_distance(conn, criteria.truck_city)
+        None ->
+          list.map(state.cargos, fn(c) {
+            let dist = case
+              string.lowercase(c.origin_city)
+              == string.lowercase(criteria.truck_city)
+            {
+              True -> 12.0
+              False -> 450.0
+            }
+            #(c, dist)
+          })
+      }
+      process.send(reply, matching.rank_matches(candidates, criteria))
+      actor.continue(state)
+    }
+  }
+}
+
+fn handle_mem_register(
+  state: StoreState,
+  input: RegisterInput,
+  reply: Subject(Result(#(UserProfile, Organization), String)),
+) -> actor.Next(StoreState, Message) {
+  let phone_taken =
+    state.users
+    |> dict.values
+    |> list.any(fn(u) { u.profile.phone == input.phone })
+
+  let bin_taken =
+    state.orgs
+    |> dict.values
+    |> list.any(fn(o) { o.bin_iin == input.bin_iin })
+
+  case phone_taken, bin_taken {
+    True, _ -> {
+      process.send(
+        reply,
+        Error("Пользователь с таким телефоном уже зарегистрирован"),
+      )
+      actor.continue(state)
+    }
+    _, True -> {
+      process.send(
+        reply,
+        Error("Организация с таким БИН/ИИН уже зарегистрирована"),
+      )
+      actor.continue(state)
+    }
+    False, False -> {
+      let org_id = security.random_id("org")
+      let user_id = security.random_id("usr")
+      let org =
+        Organization(
+          id: org_id,
+          legal_form: input.legal_form,
+          bin_iin: input.bin_iin,
+          name: input.company_name,
+          role_type: input.role_type,
+          verification_status: verification.Unverified,
+          verification_note: None,
+        )
+      let profile =
+        UserProfile(
+          id: user_id,
+          organization_id: org_id,
+          full_name: input.full_name,
+          phone: input.phone,
+          email: input.email,
+          user_role: "owner",
+        )
+      let stored =
+        StoredUser(
+          profile: profile,
+          password_hash: security.hash_password(input.password),
+        )
+      let next =
+        StoreState(
+          ..state,
+          orgs: dict.insert(state.orgs, org_id, org),
+          users: dict.insert(state.users, user_id, stored),
+        )
+      process.send(reply, Ok(#(profile, org)))
+      actor.continue(next)
+    }
+  }
+}
+
+fn handle_mem_auth(
+  state: StoreState,
+  identifier: String,
+  password: String,
+  reply: Subject(Result(#(UserProfile, Organization), String)),
+) -> actor.Next(StoreState, Message) {
+  let found =
+    state.users
+    |> dict.values
+    |> list.find(fn(u) {
+      u.profile.phone == identifier || u.profile.email == Some(identifier)
+    })
+
+  case found {
+    Error(Nil) -> {
+      process.send(reply, Error("Неверный телефон/email или пароль"))
+      actor.continue(state)
+    }
+    Ok(stored) -> {
+      case security.verify_password(password, stored.password_hash) {
+        False -> {
+          process.send(reply, Error("Неверный телефон/email или пароль"))
+          actor.continue(state)
+        }
+        True -> {
+          case dict.get(state.orgs, stored.profile.organization_id) {
+            Ok(org) -> {
+              process.send(reply, Ok(#(stored.profile, org)))
+              actor.continue(state)
+            }
+            Error(Nil) -> {
+              process.send(reply, Error("Организация пользователя не найдена"))
+              actor.continue(state)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
+  let org_id = "org-demo-carrier"
+  let user_id = "usr-demo-carrier"
+
+  let demo_org =
+    Organization(
+      id: org_id,
+      legal_form: organization.Too,
+      bin_iin: "000000000000",
+      name: "ТОО «АлматыТрансЛогистик»",
+      role_type: organization.TransportCompany,
+      verification_status: verification.Verified,
+      verification_note: None,
+    )
+
+  let demo_user =
+    StoredUser(
+      profile: UserProfile(
+        id: user_id,
+        organization_id: org_id,
+        full_name: "Даурен Искаков",
+        phone: "+77773194420",
+        email: Some("dispatch@almatytrans.kz"),
+        user_role: "owner",
+      ),
+      password_hash: security.hash_password("demo1234"),
+    )
+
+  let demo_vehicle =
+    Vehicle(
+      id: "veh-demo-1",
+      organization_id: org_id,
+      vehicle_kind: "tractor",
+      brand_model: "Volvo FH 500",
+      plate_number: "02 745 KZ 02",
+      body_type: "tent",
+      capacity_tons: 22.0,
+      volume_m3: 92.0,
+      ownership_basis: "owned",
+      owner_name: "ТОО «АлматыТрансЛогистик»",
+      intl_permits: ["RU", "CN-C", "UZ"],
+      current_status: "free",
+      verification_status: verification.Verified,
+    )
+
+  let demo_driver =
+    Driver(
+      id: "drv-demo-1",
+      organization_id: org_id,
+      full_name: "Серик Нурланов",
+      iin: "860714301928",
+      phone: "+77058123309",
+      license_number: "KZ 04918273",
+      license_categories: ["B", "C", "CE", "ADR"],
+      license_expires_at: "2029-05-14",
+      passport_expires_at: Some("2031-11-20"),
+      verification_status: verification.Verified,
+    )
+
+  let demo_cal =
+    CalendarEntry(
+      id: "cal-demo-1",
+      vehicle_id: "veh-demo-1",
+      status: "free",
+      starts_at: "2026-12-10T08:00:00Z",
+      ends_at: "2026-12-14T18:00:00Z",
+      note: Some("Свободен в Алматы, готов на РФ / КНР"),
+    )
+
+  let demo_doc =
+    DocumentRecord(
+      id: "doc-demo-1",
+      organization_id: org_id,
+      category: "verification",
+      doc_type: "company_registration",
+      title: "Справка о государственной регистрации ТОО",
+      s3_bucket: "gruz-active-docs",
+      s3_key: "orgs/org-demo-carrier/verification/2026-12-09/reg_cert.pdf",
+      mime_type: "application/pdf",
+      eds_signed: True,
+      expires_at: None,
+      retention_until: "2031-12-09",
+      legal_hold: False,
+    )
+
+  let demo_cargos = [
+    CargoSummary(
+      id: "019b04e8-7c10-7000-8000-000000000901",
+      code: "CRG-2026-0901",
+      origin_city: "Алматы",
+      destination_city: "Новосибирск",
+      corridor: "KZ-RU",
+      cargo_name: "Строительные материалы (профлист, паллеты)",
+      weight_tons: 20.0,
+      body_type: "tent",
+      price_kzt: 720_000,
+      payment_model: settlement.Safe,
+      shipper_name: "ТОО «КазСтройМеталл»",
+      shipper_verification: verification.Verified,
+      is_backhaul: False,
+    ),
+    CargoSummary(
+      id: "019b04e8-7c10-7000-8000-000000000902",
+      code: "CRG-2026-0902",
+      origin_city: "Москва",
+      destination_city: "Астана",
+      corridor: "RU-KZ",
+      cargo_name: "Промышленное оборудование (в ящиках)",
+      weight_tons: 18.5,
+      body_type: "tent",
+      price_kzt: 1_180_000,
+      payment_model: settlement.Safe,
+      shipper_name: "АО «ТехноИмпорт Астана»",
+      shipper_verification: verification.Verified,
+      is_backhaul: True,
+    ),
+  ]
+
+  let demo_trucks = [
+    TruckAvailability(
+      id: "trk-demo-1",
+      carrier_org_id: org_id,
+      carrier_name: "ТОО «АлматыТрансЛогистик»",
+      carrier_verification: verification.Verified,
+      vehicle_id: "veh-demo-1",
+      vehicle_label: "Volvo FH 500",
+      plate_number: "02 745 KZ 02",
+      body_type: "tent",
+      capacity_tons: 22.0,
+      volume_m3: 92.0,
+      location_city: "Алматы",
+      desired_directions: ["KZ-RU", "KZ-CN"],
+      available_from: "2026-12-11",
+      backhaul_ready: True,
+      status: "active",
+    ),
+  ]
+
+  StoreState(
+    pg: pg,
+    orgs: dict.from_list([#(org_id, demo_org)]),
+    users: dict.from_list([#(user_id, demo_user)]),
+    vehicles: [demo_vehicle],
+    drivers: [demo_driver],
+    calendar: [demo_cal],
+    documents: [demo_doc],
+    cargos: demo_cargos,
+    trucks: demo_trucks,
+  )
+}

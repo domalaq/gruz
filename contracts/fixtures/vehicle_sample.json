@@ -1,0 +1,15 @@
+{
+  "id": "veh-demo-1",
+  "organization_id": "org-demo-carrier",
+  "vehicle_kind": "tractor",
+  "brand_model": "Volvo FH 500",
+  "plate_number": "02 745 KZ 02",
+  "body_type": "tent",
+  "capacity_tons": 22.0,
+  "volume_m3": 92.0,
+  "ownership_basis": "owned",
+  "owner_name": "ТОО «АлматыТрансЛогистик»",
+  "intl_permits": ["RU", "CN-C", "UZ"],
+  "current_status": "free",
+  "verification_status": "verified"
+}

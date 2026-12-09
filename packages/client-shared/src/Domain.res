@@ -2,6 +2,24 @@
 // Used by both frontend/ (Web SPA) and mobile/ (React Native Driver App)
 
 @unboxed
+type legalForm =
+  | @as("TOO") Too
+  | @as("IP") Ip
+  | @as("AO") Ao
+  | @as("INDIVIDUAL") Individual
+
+@unboxed
+type organizationRole =
+  | @as("direct_shipper") DirectShipper
+  | @as("vehicle_owner") VehicleOwner
+  | @as("transport_company") TransportCompany
+  | @as("freight_forwarder") FreightForwarder
+  | @as("logistics_intermediary") LogisticsIntermediary
+  | @as("shipper_representative") ShipperRepresentative
+  | @as("customs_broker") CustomsBroker
+  | @as("insurance_company") InsuranceCompany
+
+@unboxed
 type paymentModel =
   | @as("SAFE") Safe
   | @as("FREE") Free
@@ -33,6 +51,75 @@ type shipmentStage =
   | @as("docs_closed") DocsClosed
   | @as("paid") Paid
 
+type organization = {
+  id: string,
+  legal_form: legalForm,
+  bin_iin: string,
+  name: string,
+  role_type: organizationRole,
+  verification_status: verificationStatus,
+  verification_note: option<string>,
+}
+
+type userProfile = {
+  id: string,
+  organization_id: string,
+  full_name: string,
+  phone: string,
+  email: option<string>,
+  user_role: string,
+}
+
+type authSession = {
+  token: string,
+  user: userProfile,
+  organization: organization,
+}
+
+type vehicle = {
+  id: string,
+  organization_id: string,
+  vehicle_kind: string,
+  brand_model: string,
+  plate_number: string,
+  body_type: string,
+  capacity_tons: float,
+  volume_m3: float,
+  ownership_basis: string,
+  owner_name: string,
+  intl_permits: array<string>,
+  current_status: string,
+  verification_status: verificationStatus,
+}
+
+type driver = {
+  id: string,
+  organization_id: string,
+  full_name: string,
+  iin: string,
+  phone: string,
+  license_number: string,
+  license_categories: array<string>,
+  license_expires_at: string,
+  passport_expires_at: option<string>,
+  verification_status: verificationStatus,
+}
+
+type documentRecord = {
+  id: string,
+  organization_id: string,
+  category: string,
+  doc_type: string,
+  title: string,
+  s3_bucket: string,
+  s3_key: string,
+  mime_type: string,
+  eds_signed: bool,
+  expires_at: option<string>,
+  retention_until: string,
+  legal_hold: bool,
+}
+
 type cargoSummary = {
   id: string,
   code: string,
@@ -61,6 +148,52 @@ type shipmentSummary = {
   carrier_payout_kzt: int,
   gps_sharing_enabled: bool,
 }
+
+type truckAvailability = {
+  id: string,
+  carrier_org_id: string,
+  carrier_name: string,
+  carrier_verification: verificationStatus,
+  vehicle_id: string,
+  vehicle_label: string,
+  plate_number: string,
+  body_type: string,
+  capacity_tons: float,
+  volume_m3: float,
+  location_city: string,
+  desired_directions: array<string>,
+  available_from: string,
+  backhaul_ready: bool,
+  status: string,
+}
+
+type calendarEntry = {
+  id: string,
+  vehicle_id: string,
+  status: string,
+  starts_at: string,
+  ends_at: string,
+  note: option<string>,
+}
+
+type matchedCargo = {
+  cargo: cargoSummary,
+  match_score: int,
+  distance_to_origin_km: float,
+  reason: string,
+}
+
+let roleLabelRu = (role: organizationRole): string =>
+  switch role {
+  | DirectShipper => "Прямой грузовладелец"
+  | VehicleOwner => "Собственник ТС"
+  | TransportCompany => "Транспортная компания"
+  | FreightForwarder => "Экспедитор"
+  | LogisticsIntermediary => "Логистический посредник"
+  | ShipperRepresentative => "Представитель заказчика"
+  | CustomsBroker => "Таможенный брокер"
+  | InsuranceCompany => "Страховая организация"
+  }
 
 let stageLabelRu = (stage: shipmentStage): string =>
   switch stage {
@@ -91,7 +224,4 @@ let verificationLabelRu = (status: verificationStatus): string =>
   | Rejected => "Отклонён"
   }
 
-let formatKzt = (amount: int): string => {
-  let str = Int.toString(amount)
-  str ++ " ₸"
-}
+let formatKzt = (amount: int): string => Int.toString(amount) ++ " ₸"

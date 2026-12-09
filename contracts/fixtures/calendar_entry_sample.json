@@ -1,0 +1,8 @@
+{
+  "id": "cal-demo-1",
+  "vehicle_id": "veh-demo-1",
+  "status": "free",
+  "starts_at": "2026-12-10T08:00:00Z",
+  "ends_at": "2026-12-14T18:00:00Z",
+  "note": "Свободен в Алматы, готов на РФ / КНР"
+}

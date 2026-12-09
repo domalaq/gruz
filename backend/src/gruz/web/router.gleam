@@ -1,27 +1,86 @@
-//// HTTP API router & SSR corridor pages for ГРУЗ.КОМ (Sprint 0 scaffold).
+//// HTTP API router & SSR corridor pages for ГРУЗ.КОМ (Sprint 0 + Sprint 1 + Sprint 2).
 
+import gleam/dynamic/decode
+import gleam/float
 import gleam/http
 import gleam/json
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/result
+import gleam/string
+import gruz/adapters/ps_s3
+import gruz/auth/security.{type TokenClaims, TokenClaims}
+import gruz/config.{type AppConfig}
+import gruz/db/pg_repo.{NewCargoInput, NewTruckInput}
+import gruz/db/store.{type Store, RegisterInput}
+import gruz/domain/document.{DocumentRecord}
+import gruz/domain/exchange.{CalendarEntry}
+import gruz/domain/fleet.{Driver, Vehicle}
+import gruz/domain/matching.{MatchCriteria}
+import gruz/domain/organization.{AuthSession}
 import gruz/domain/settlement
-import gruz/domain/shipment.{CargoSummary, ShipmentSummary}
+import gruz/domain/shipment.{ShipmentSummary}
 import gruz/domain/verification
 import wisp.{type Request, type Response}
 
-pub fn handle_request(req: Request, cors_origin: String) -> Response {
+pub type Context {
+  Context(config: AppConfig, store: Store)
+}
+
+pub fn handle_request(req: Request, ctx: Context) -> Response {
   use <- wisp.log_request(req)
   use <- wisp.rescue_crashes
 
   let response = case req.method, wisp.path_segments(req) {
     http.Options, _ -> wisp.no_content()
     http.Get, ["health"] -> health_handler()
-    http.Get, ["api", "v1", "cargos"] -> list_cargos_handler()
+
+    // Auth & Organizations (Sprint 1)
+    http.Post, ["api", "v1", "auth", "register"] -> register_handler(req, ctx)
+    http.Post, ["api", "v1", "auth", "login"] -> login_handler(req, ctx)
+    http.Get, ["api", "v1", "auth", "me"] -> me_handler(req, ctx)
+
+    // Fleet Vehicles, Drivers & Calendar (Sprint 1 & 2)
+    http.Get, ["api", "v1", "fleet", "vehicles"] ->
+      list_vehicles_handler(req, ctx)
+    http.Post, ["api", "v1", "fleet", "vehicles"] ->
+      add_vehicle_handler(req, ctx)
+    http.Get, ["api", "v1", "fleet", "drivers"] ->
+      list_drivers_handler(req, ctx)
+    http.Post, ["api", "v1", "fleet", "drivers"] -> add_driver_handler(req, ctx)
+    http.Get, ["api", "v1", "fleet", "calendar"] ->
+      list_calendar_handler(req, ctx)
+    http.Post, ["api", "v1", "fleet", "calendar"] ->
+      add_calendar_handler(req, ctx)
+
+    // PS Cloud S3 Documents & 5-year Archive (Sprint 1)
+    http.Get, ["api", "v1", "documents"] -> list_documents_handler(req, ctx)
+    http.Post, ["api", "v1", "documents", "upload-url"] ->
+      request_upload_handler(req, ctx)
+
+    // Admin Verification Moderation (Sprint 1)
+    http.Post, ["api", "v1", "admin", "verifications", org_id] ->
+      moderate_org_handler(req, ctx, org_id)
+
+    // Freight & Free Fleet Exchange + PostGIS Matching (Sprint 2)
+    http.Get, ["api", "v1", "cargos"] -> list_cargos_handler(req, ctx)
+    http.Post, ["api", "v1", "cargos"] -> add_cargo_handler(req, ctx)
+    http.Get, ["api", "v1", "trucks"] -> list_trucks_handler(req, ctx)
+    http.Post, ["api", "v1", "trucks"] -> add_truck_handler(req, ctx)
+    http.Get, ["api", "v1", "matching", "backhaul"] ->
+      match_backhaul_handler(req, ctx)
+
+    // Shipments
     http.Get, ["api", "v1", "shipments", code] -> get_shipment_handler(code)
+
+    // SEO SSR Corridor Pages (Spec 23.4)
     http.Get, ["routes", corridor] -> seo_corridor_page(corridor)
+
     _, _ -> wisp.not_found()
   }
 
   response
-  |> wisp.set_header("access-control-allow-origin", cors_origin)
+  |> wisp.set_header("access-control-allow-origin", ctx.config.cors_origin)
   |> wisp.set_header(
     "access-control-allow-methods",
     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -32,52 +91,631 @@ pub fn handle_request(req: Request, cors_origin: String) -> Response {
   )
 }
 
+fn error_json(status: Int, message: String) -> Response {
+  json.object([#("error", json.string(message))])
+  |> json.to_string
+  |> wisp.json_response(status)
+}
+
+fn require_auth(
+  req: Request,
+  ctx: Context,
+  next: fn(TokenClaims) -> Response,
+) -> Response {
+  let auth_header =
+    req.headers
+    |> list.find(fn(h) { string.lowercase(h.0) == "authorization" })
+
+  case auth_header {
+    Ok(#(_, "Bearer " <> token)) ->
+      case security.verify_token(token, ctx.config.secret_key_base) {
+        Ok(claims) -> next(claims)
+        Error(Nil) -> error_json(401, "Недействительный токен авторизации")
+      }
+    _ -> error_json(401, "Требуется авторизация (Bearer token)")
+  }
+}
+
 fn health_handler() -> Response {
   json.object([
     #("status", json.string("ok")),
     #("service", json.string("gruz-backend")),
-    #("version", json.string("0.1.0")),
+    #("version", json.string("0.3.0")),
   ])
   |> json.to_string
   |> wisp.json_response(200)
 }
 
-fn list_cargos_handler() -> Response {
-  let items = [
-    CargoSummary(
-      id: "019b04e8-7c10-7000-8000-000000000901",
-      code: "CRG-2026-0901",
-      origin_city: "Алматы",
-      destination_city: "Новосибирск",
-      corridor: "KZ-RU",
-      cargo_name: "Строительные материалы (профлист, паллеты)",
-      weight_tons: 20.0,
-      body_type: "tent",
-      price_kzt: 720_000,
-      payment_model: settlement.Safe,
-      shipper_name: "ТОО «КазСтройМеталл»",
-      shipper_verification: verification.Verified,
-      is_backhaul: False,
-    ),
-    CargoSummary(
-      id: "019b04e8-7c10-7000-8000-000000000902",
-      code: "CRG-2026-0902",
-      origin_city: "Москва",
-      destination_city: "Астана",
-      corridor: "RU-KZ",
-      cargo_name: "Промышленное оборудование (в ящиках)",
-      weight_tons: 18.5,
-      body_type: "tent",
-      price_kzt: 1_180_000,
-      payment_model: settlement.Safe,
-      shipper_name: "АО «ТехноИмпорт Астана»",
-      shipper_verification: verification.Verified,
-      is_backhaul: True,
-    ),
-  ]
+fn register_handler(req: Request, ctx: Context) -> Response {
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use legal_form <- decode.field(
+      "legal_form",
+      organization.legal_form_decoder(),
+    )
+    use bin_iin <- decode.field("bin_iin", decode.string)
+    use company_name <- decode.field("company_name", decode.string)
+    use role_type <- decode.field("role_type", organization.role_decoder())
+    use full_name <- decode.field("full_name", decode.string)
+    use phone <- decode.field("phone", decode.string)
+    use email <- decode.optional_field(
+      "email",
+      None,
+      decode.optional(decode.string),
+    )
+    use password <- decode.field("password", decode.string)
+    use pd_consent <- decode.field("pd_consent", decode.bool)
+    decode.success(#(
+      RegisterInput(
+        legal_form:,
+        bin_iin:,
+        company_name:,
+        role_type:,
+        full_name:,
+        phone:,
+        email:,
+        password:,
+      ),
+      pd_consent,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректный формат данных регистрации")
+    Ok(#(_, False)) ->
+      error_json(
+        422,
+        "Необходимо согласие на обработку персональных данных (Закон РК)",
+      )
+    Ok(#(input, True)) -> {
+      case organization.validate_bin_iin(input.bin_iin) {
+        Error(msg) -> error_json(422, msg)
+        Ok(valid_bin) -> {
+          case string.length(input.password) < 8 {
+            True ->
+              error_json(422, "Пароль должен содержать не менее 8 символов")
+            False -> {
+              let clean_input = RegisterInput(..input, bin_iin: valid_bin)
+              case store.register(ctx.store, clean_input) {
+                Error(msg) -> error_json(409, msg)
+                Ok(#(user, org)) -> {
+                  let token =
+                    security.sign_token(
+                      TokenClaims(
+                        user_id: user.id,
+                        org_id: org.id,
+                        user_role: user.user_role,
+                      ),
+                      ctx.config.secret_key_base,
+                    )
+                  AuthSession(token:, user:, organization: org)
+                  |> organization.auth_session_encoder
+                  |> json.to_string
+                  |> wisp.json_response(201)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn login_handler(req: Request, ctx: Context) -> Response {
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use identifier <- decode.field("identifier", decode.string)
+    use password <- decode.field("password", decode.string)
+    decode.success(#(identifier, password))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите телефон/email и пароль")
+    Ok(#(identifier, password)) -> {
+      case store.authenticate(ctx.store, identifier, password) {
+        Error(msg) -> error_json(401, msg)
+        Ok(#(user, org)) -> {
+          let token =
+            security.sign_token(
+              TokenClaims(
+                user_id: user.id,
+                org_id: org.id,
+                user_role: user.user_role,
+              ),
+              ctx.config.secret_key_base,
+            )
+          AuthSession(token:, user:, organization: org)
+          |> organization.auth_session_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+        }
+      }
+    }
+  }
+}
+
+fn me_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  case store.get_session(ctx.store, claims.user_id) {
+    Error(Nil) -> error_json(404, "Пользователь не найден")
+    Ok(#(user, org)) -> {
+      json.object([
+        #("user", organization.user_profile_encoder(user)),
+        #("organization", organization.organization_encoder(org)),
+      ])
+      |> json.to_string
+      |> wisp.json_response(200)
+    }
+  }
+}
+
+fn list_vehicles_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_vehicles(ctx.store, claims.org_id)
+  json.object([#("items", json.array(items, fleet.vehicle_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_vehicle_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use vehicle_kind <- decode.field("vehicle_kind", decode.string)
+    use brand_model <- decode.field("brand_model", decode.string)
+    use plate_number <- decode.field("plate_number", decode.string)
+    use body_type <- decode.field("body_type", decode.string)
+    use capacity_tons <- decode.field("capacity_tons", decode.float)
+    use volume_m3 <- decode.field("volume_m3", decode.float)
+    use ownership_basis <- decode.field("ownership_basis", decode.string)
+    use owner_name <- decode.field("owner_name", decode.string)
+    use intl_permits <- decode.optional_field(
+      "intl_permits",
+      [],
+      decode.list(decode.string),
+    )
+    decode.success(Vehicle(
+      id: security.random_id("veh"),
+      organization_id: claims.org_id,
+      vehicle_kind:,
+      brand_model:,
+      plate_number:,
+      body_type:,
+      capacity_tons:,
+      volume_m3:,
+      ownership_basis:,
+      owner_name:,
+      intl_permits:,
+      current_status: "free",
+      verification_status: verification.DocumentsUploaded,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные автомобиля")
+    Ok(v) ->
+      case store.add_vehicle(ctx.store, v) {
+        Ok(created) ->
+          created
+          |> fleet.vehicle_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        Error(msg) -> error_json(422, msg)
+      }
+  }
+}
+
+fn list_drivers_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_drivers(ctx.store, claims.org_id)
+  json.object([#("items", json.array(items, fleet.driver_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_driver_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use full_name <- decode.field("full_name", decode.string)
+    use iin <- decode.field("iin", decode.string)
+    use phone <- decode.field("phone", decode.string)
+    use license_number <- decode.field("license_number", decode.string)
+    use license_categories <- decode.field(
+      "license_categories",
+      decode.list(decode.string),
+    )
+    use license_expires_at <- decode.field("license_expires_at", decode.string)
+    use passport_expires_at <- decode.optional_field(
+      "passport_expires_at",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(Driver(
+      id: security.random_id("drv"),
+      organization_id: claims.org_id,
+      full_name:,
+      iin:,
+      phone:,
+      license_number:,
+      license_categories:,
+      license_expires_at:,
+      passport_expires_at:,
+      verification_status: verification.DocumentsUploaded,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные водителя")
+    Ok(d) ->
+      case organization.validate_bin_iin(d.iin) {
+        Error(msg) -> error_json(422, msg)
+        Ok(valid_iin) ->
+          case store.add_driver(ctx.store, Driver(..d, iin: valid_iin)) {
+            Ok(created) ->
+              created
+              |> fleet.driver_encoder
+              |> json.to_string
+              |> wisp.json_response(201)
+            Error(msg) -> error_json(422, msg)
+          }
+      }
+  }
+}
+
+fn list_calendar_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_calendar(ctx.store, claims.org_id)
+  json.object([#("items", json.array(items, exchange.calendar_entry_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_calendar_handler(req: Request, ctx: Context) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use vehicle_id <- decode.field("vehicle_id", decode.string)
+    use status <- decode.field("status", decode.string)
+    use starts_at <- decode.field("starts_at", decode.string)
+    use ends_at <- decode.field("ends_at", decode.string)
+    use note <- decode.optional_field(
+      "note",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(CalendarEntry(
+      id: security.random_id("cal"),
+      vehicle_id:,
+      status:,
+      starts_at:,
+      ends_at:,
+      note:,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные календаря автопарка")
+    Ok(entry) ->
+      case store.add_calendar_entry(ctx.store, entry) {
+        Ok(created) ->
+          created
+          |> exchange.calendar_entry_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        Error(msg) -> error_json(422, msg)
+      }
+  }
+}
+
+fn list_documents_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_documents(ctx.store, claims.org_id)
+  json.object([#("items", json.array(items, document.document_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn request_upload_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use category <- decode.field("category", decode.string)
+    use doc_type <- decode.field("doc_type", decode.string)
+    use title <- decode.field("title", decode.string)
+    use filename <- decode.field("filename", decode.string)
+    use mime_type <- decode.field("mime_type", decode.string)
+    use expires_at <- decode.optional_field(
+      "expires_at",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(category, doc_type, title, filename, mime_type, expires_at))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные параметры загрузки документа")
+    Ok(#(category, doc_type, title, filename, mime_type, expires_at)) -> {
+      let grant =
+        ps_s3.prepare_upload(
+          ctx.config.s3,
+          claims.org_id,
+          category,
+          filename,
+          "2026-12-09",
+        )
+      let doc_res =
+        store.add_document(
+          ctx.store,
+          DocumentRecord(
+            id: security.random_id("doc"),
+            organization_id: claims.org_id,
+            category:,
+            doc_type:,
+            title:,
+            s3_bucket: grant.bucket,
+            s3_key: grant.object_key,
+            mime_type:,
+            eds_signed: False,
+            expires_at:,
+            retention_until: grant.retention_until,
+            legal_hold: False,
+          ),
+        )
+      case doc_res {
+        Error(msg) -> error_json(422, msg)
+        Ok(doc) ->
+          json.object([
+            #("document", document.document_encoder(doc)),
+            #(
+              "upload",
+              json.object([
+                #("url", json.string(grant.upload_url)),
+                #("method", json.string(grant.method)),
+                #("bucket", json.string(grant.bucket)),
+                #("archive_endpoint", json.string(grant.archive_endpoint)),
+              ]),
+            ),
+          ])
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+    }
+  }
+}
+
+fn moderate_org_handler(
+  req: Request,
+  ctx: Context,
+  org_id: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use status <- decode.field("status", verification.decoder())
+    use note <- decode.optional_field(
+      "note",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(status, note))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите статус проверки и комментарий")
+    Ok(#(status, note)) -> {
+      let missing_reason = case status, note {
+        verification.Rejected, None
+        | verification.UpdateRequired, None
+        | verification.Suspended, None
+        -> True
+        verification.Rejected, Some("")
+        | verification.UpdateRequired, Some("")
+        | verification.Suspended, Some("")
+        -> True
+        _, _ -> False
+      }
+      case missing_reason {
+        True ->
+          error_json(
+            422,
+            "Укажите понятную причину отказа или запроса обновления документов",
+          )
+        False ->
+          case store.moderate_org(ctx.store, org_id, status, note) {
+            Error(msg) -> error_json(404, msg)
+            Ok(updated) ->
+              updated
+              |> organization.organization_encoder
+              |> json.to_string
+              |> wisp.json_response(200)
+          }
+      }
+    }
+  }
+}
+
+fn list_cargos_handler(req: Request, ctx: Context) -> Response {
+  let params = wisp.get_query(req)
+  let corridor = list.key_find(params, "corridor")
+  let body_type = list.key_find(params, "body_type")
+  let safe_only = list.key_find(params, "safe_only") == Ok("true")
+  let backhaul_only = list.key_find(params, "backhaul_only") == Ok("true")
+
+  let items =
+    store.list_cargos(ctx.store)
+    |> list.filter(fn(c) {
+      let ok_corr = case corridor {
+        Ok("") | Ok("ALL") | Error(_) -> True
+        Ok(val) -> c.corridor == val
+      }
+      let ok_body = case body_type {
+        Ok("") | Ok("ALL") | Error(_) -> True
+        Ok(val) -> string.lowercase(c.body_type) == string.lowercase(val)
+      }
+      let ok_safe = !safe_only || c.payment_model == settlement.Safe
+      let ok_back = !backhaul_only || c.is_backhaul
+      ok_corr && ok_body && ok_safe && ok_back
+    })
 
   json.object([
     #("items", json.array(items, of: shipment.cargo_summary_encoder)),
+  ])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_cargo_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use origin_city <- decode.field("origin_city", decode.string)
+    use origin_address <- decode.optional_field(
+      "origin_address",
+      None,
+      decode.optional(decode.string),
+    )
+    use destination_city <- decode.field("destination_city", decode.string)
+    use destination_address <- decode.optional_field(
+      "destination_address",
+      None,
+      decode.optional(decode.string),
+    )
+    use corridor <- decode.field("corridor", decode.string)
+    use load_date <- decode.field("load_date", decode.string)
+    use cargo_name <- decode.field("cargo_name", decode.string)
+    use weight_tons <- decode.field("weight_tons", decode.float)
+    use body_type <- decode.field("body_type", decode.string)
+    use price_kzt <- decode.field("price_kzt", decode.int)
+    use payment_model <- decode.field("payment_model", settlement.decoder())
+    use insurance_requested <- decode.optional_field(
+      "insurance_requested",
+      False,
+      decode.bool,
+    )
+    use notes <- decode.optional_field(
+      "notes",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(NewCargoInput(
+      shipper_org_id: claims.org_id,
+      origin_city:,
+      origin_address:,
+      destination_city:,
+      destination_address:,
+      corridor:,
+      load_date:,
+      cargo_name:,
+      weight_tons:,
+      body_type:,
+      price_kzt:,
+      payment_model:,
+      insurance_requested:,
+      notes:,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные заявки на груз")
+    Ok(input) ->
+      case store.add_cargo(ctx.store, input) {
+        Ok(created) ->
+          created
+          |> shipment.cargo_summary_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        Error(msg) -> error_json(422, msg)
+      }
+  }
+}
+
+fn list_trucks_handler(req: Request, ctx: Context) -> Response {
+  let params = wisp.get_query(req)
+  let body_type = list.key_find(params, "body_type")
+  let backhaul_only = list.key_find(params, "backhaul_only") == Ok("true")
+
+  let items =
+    store.list_trucks(ctx.store)
+    |> list.filter(fn(t) {
+      let ok_body = case body_type {
+        Ok("") | Ok("ALL") | Error(_) -> True
+        Ok(val) -> string.lowercase(t.body_type) == string.lowercase(val)
+      }
+      let ok_back = !backhaul_only || t.backhaul_ready
+      ok_body && ok_back
+    })
+
+  json.object([#("items", json.array(items, of: exchange.truck_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_truck_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use vehicle_id <- decode.field("vehicle_id", decode.string)
+    use location_city <- decode.field("location_city", decode.string)
+    use desired_directions <- decode.optional_field(
+      "desired_directions",
+      [],
+      decode.list(decode.string),
+    )
+    use available_from <- decode.field("available_from", decode.string)
+    use backhaul_ready <- decode.optional_field(
+      "backhaul_ready",
+      True,
+      decode.bool,
+    )
+    decode.success(NewTruckInput(
+      carrier_org_id: claims.org_id,
+      vehicle_id:,
+      location_city:,
+      desired_directions:,
+      available_from:,
+      backhaul_ready:,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные свободного транспорта")
+    Ok(input) ->
+      case store.add_truck(ctx.store, input) {
+        Ok(created) ->
+          created
+          |> exchange.truck_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        Error(msg) -> error_json(422, msg)
+      }
+  }
+}
+
+fn match_backhaul_handler(req: Request, ctx: Context) -> Response {
+  let params = wisp.get_query(req)
+  let truck_city = result.unwrap(list.key_find(params, "from_city"), "Алматы")
+  let truck_body_type =
+    result.unwrap(list.key_find(params, "body_type"), "tent")
+  let truck_capacity_tons =
+    list.key_find(params, "capacity_tons")
+    |> result.try(float.parse)
+    |> result.unwrap(20.0)
+
+  let matches =
+    store.match_backhaul(
+      ctx.store,
+      MatchCriteria(
+        truck_city:,
+        truck_body_type:,
+        truck_capacity_tons:,
+        prefer_backhaul: True,
+      ),
+    )
+
+  json.object([
+    #("items", json.array(matches, of: exchange.matched_cargo_encoder)),
   ])
   |> json.to_string
   |> wisp.json_response(200)
@@ -105,7 +743,6 @@ fn get_shipment_handler(code: String) -> Response {
   |> wisp.json_response(200)
 }
 
-/// Server-rendered SEO landing pages for major freight corridors (Spec Section 23.4).
 fn seo_corridor_page(corridor: String) -> Response {
   let title = case corridor {
     "kz-ru" -> "Грузоперевозки Казахстан — Россия"

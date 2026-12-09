@@ -10,25 +10,56 @@ import * as Domain from "../src/Domain.res.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.resolve(__dirname, "../../../contracts/fixtures");
 
-test("cargo_sample.json conforms to @gruz/client-shared Sury schema", () => {
-  const raw = fs.readFileSync(path.join(fixturesDir, "cargo_sample.json"), "utf8");
-  const cargo = Schemas.parseCargoJson(raw);
+const readFixture = (name) => fs.readFileSync(path.join(fixturesDir, name), "utf8");
 
+test("cargo_sample.json conforms to Sury schema", () => {
+  const cargo = Schemas.parseCargoJson(readFixture("cargo_sample.json"));
   assert.equal(cargo.code, "CRG-2026-0901");
   assert.equal(cargo.payment_model, "SAFE");
-  assert.equal(cargo.shipper_verification, "verified");
   assert.equal(Domain.verificationLabelRu(cargo.shipper_verification), "Проверен");
 });
 
-test("shipment_sample.json conforms to @gruz/client-shared Sury schema", () => {
-  const raw = fs.readFileSync(path.join(fixturesDir, "shipment_sample.json"), "utf8");
-  const shipment = Schemas.parseShipmentJson(raw);
-
+test("shipment_sample.json conforms to Sury schema", () => {
+  const shipment = Schemas.parseShipmentJson(readFixture("shipment_sample.json"));
   assert.equal(shipment.code, "GRZ-2026-0842");
-  assert.equal(shipment.stage, "border_crossing");
   assert.equal(Domain.stageLabelRu(shipment.stage), "Проходит границу");
-  assert.equal(
-    shipment.agreed_price_kzt - shipment.platform_fee_kzt,
-    shipment.carrier_payout_kzt
-  );
+  assert.equal(shipment.agreed_price_kzt - shipment.platform_fee_kzt, shipment.carrier_payout_kzt);
+});
+
+test("auth_session_sample.json conforms to Sury schema", () => {
+  const session = Schemas.parseAuthSessionJson(readFixture("auth_session_sample.json"));
+  assert.equal(session.user.phone, "+77773194420");
+  assert.equal(Domain.roleLabelRu(session.organization.role_type), "Транспортная компания");
+  assert.equal(session.organization.verification_note, undefined);
+});
+
+test("vehicle_sample.json conforms to Sury schema", () => {
+  const vehicle = Schemas.parseVehicleJson(readFixture("vehicle_sample.json"));
+  assert.equal(vehicle.plate_number, "02 745 KZ 02");
+  assert.deepEqual(vehicle.intl_permits, ["RU", "CN-C", "UZ"]);
+});
+
+test("driver_sample.json conforms to Sury schema", () => {
+  const driver = Schemas.parseDriverJson(readFixture("driver_sample.json"));
+  assert.equal(driver.iin, "860714301928");
+  assert.equal(driver.passport_expires_at, "2031-11-20");
+});
+
+test("document_sample.json conforms to Sury schema", () => {
+  const doc = Schemas.parseDocumentJson(readFixture("document_sample.json"));
+  assert.equal(doc.s3_bucket, "gruz-active-docs");
+  assert.equal(doc.retention_until, "2031-12-09");
+  assert.equal(doc.eds_signed, true);
+});
+
+test("truck_sample.json conforms to Sury schema", () => {
+  const trk = Schemas.parseTruckJson(readFixture("truck_sample.json"));
+  assert.equal(trk.plate_number, "02 745 KZ 02");
+  assert.equal(trk.backhaul_ready, true);
+});
+
+test("calendar_entry_sample.json conforms to Sury schema", () => {
+  const cal = Schemas.parseCalendarEntryJson(readFixture("calendar_entry_sample.json"));
+  assert.equal(cal.status, "free");
+  assert.equal(cal.vehicle_id, "veh-demo-1");
 });

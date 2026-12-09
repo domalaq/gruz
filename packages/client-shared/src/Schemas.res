@@ -1,5 +1,23 @@
 // Two-sided API boundary schemas powered by Sury (shared across Web & Mobile)
 
+let legalFormSchema: S.t<Domain.legalForm> = S.union([
+  S.literal(Domain.Too),
+  S.literal(Domain.Ip),
+  S.literal(Domain.Ao),
+  S.literal(Domain.Individual),
+])
+
+let organizationRoleSchema: S.t<Domain.organizationRole> = S.union([
+  S.literal(Domain.DirectShipper),
+  S.literal(Domain.VehicleOwner),
+  S.literal(Domain.TransportCompany),
+  S.literal(Domain.FreightForwarder),
+  S.literal(Domain.LogisticsIntermediary),
+  S.literal(Domain.ShipperRepresentative),
+  S.literal(Domain.CustomsBroker),
+  S.literal(Domain.InsuranceCompany),
+])
+
 let paymentModelSchema: S.t<Domain.paymentModel> = S.union([
   S.literal(Domain.Safe),
   S.literal(Domain.Free),
@@ -32,6 +50,81 @@ let shipmentStageSchema: S.t<Domain.shipmentStage> = S.union([
   S.literal(Domain.Paid),
 ])
 
+let organizationSchema: S.t<Domain.organization> = S.object((s): Domain.organization => {
+  id: s.field("id", S.string),
+  legal_form: s.field("legal_form", legalFormSchema),
+  bin_iin: s.field("bin_iin", S.string),
+  name: s.field("name", S.string),
+  role_type: s.field("role_type", organizationRoleSchema),
+  verification_status: s.field("verification_status", verificationStatusSchema),
+  verification_note: s.field("verification_note", S.null(S.string)),
+})
+
+let userProfileSchema: S.t<Domain.userProfile> = S.object((s): Domain.userProfile => {
+  id: s.field("id", S.string),
+  organization_id: s.field("organization_id", S.string),
+  full_name: s.field("full_name", S.string),
+  phone: s.field("phone", S.string),
+  email: s.field("email", S.null(S.string)),
+  user_role: s.field("user_role", S.string),
+})
+
+let authSessionSchema: S.t<Domain.authSession> = S.object((s): Domain.authSession => {
+  token: s.field("token", S.string),
+  user: s.field("user", userProfileSchema),
+  organization: s.field("organization", organizationSchema),
+})
+
+let vehicleSchema: S.t<Domain.vehicle> = S.object((s): Domain.vehicle => {
+  id: s.field("id", S.string),
+  organization_id: s.field("organization_id", S.string),
+  vehicle_kind: s.field("vehicle_kind", S.string),
+  brand_model: s.field("brand_model", S.string),
+  plate_number: s.field("plate_number", S.string),
+  body_type: s.field("body_type", S.string),
+  capacity_tons: s.field("capacity_tons", S.float),
+  volume_m3: s.field("volume_m3", S.float),
+  ownership_basis: s.field("ownership_basis", S.string),
+  owner_name: s.field("owner_name", S.string),
+  intl_permits: s.field("intl_permits", S.array(S.string)),
+  current_status: s.field("current_status", S.string),
+  verification_status: s.field("verification_status", verificationStatusSchema),
+})
+
+let vehicleListSchema = S.object(s => s.field("items", S.array(vehicleSchema)))
+
+let driverSchema: S.t<Domain.driver> = S.object((s): Domain.driver => {
+  id: s.field("id", S.string),
+  organization_id: s.field("organization_id", S.string),
+  full_name: s.field("full_name", S.string),
+  iin: s.field("iin", S.string),
+  phone: s.field("phone", S.string),
+  license_number: s.field("license_number", S.string),
+  license_categories: s.field("license_categories", S.array(S.string)),
+  license_expires_at: s.field("license_expires_at", S.string),
+  passport_expires_at: s.field("passport_expires_at", S.null(S.string)),
+  verification_status: s.field("verification_status", verificationStatusSchema),
+})
+
+let driverListSchema = S.object(s => s.field("items", S.array(driverSchema)))
+
+let documentSchema: S.t<Domain.documentRecord> = S.object((s): Domain.documentRecord => {
+  id: s.field("id", S.string),
+  organization_id: s.field("organization_id", S.string),
+  category: s.field("category", S.string),
+  doc_type: s.field("doc_type", S.string),
+  title: s.field("title", S.string),
+  s3_bucket: s.field("s3_bucket", S.string),
+  s3_key: s.field("s3_key", S.string),
+  mime_type: s.field("mime_type", S.string),
+  eds_signed: s.field("eds_signed", S.bool),
+  expires_at: s.field("expires_at", S.null(S.string)),
+  retention_until: s.field("retention_until", S.string),
+  legal_hold: s.field("legal_hold", S.bool),
+})
+
+let documentListSchema = S.object(s => s.field("items", S.array(documentSchema)))
+
 let cargoSummarySchema: S.t<Domain.cargoSummary> = S.object((s): Domain.cargoSummary => {
   id: s.field("id", S.string),
   code: s.field("code", S.string),
@@ -63,6 +156,70 @@ let shipmentSummarySchema: S.t<Domain.shipmentSummary> = S.object((s): Domain.sh
   gps_sharing_enabled: s.field("gps_sharing_enabled", S.bool),
 })
 
+let truckAvailabilitySchema: S.t<Domain.truckAvailability> = S.object((s): Domain.truckAvailability => {
+  id: s.field("id", S.string),
+  carrier_org_id: s.field("carrier_org_id", S.string),
+  carrier_name: s.field("carrier_name", S.string),
+  carrier_verification: s.field("carrier_verification", verificationStatusSchema),
+  vehicle_id: s.field("vehicle_id", S.string),
+  vehicle_label: s.field("vehicle_label", S.string),
+  plate_number: s.field("plate_number", S.string),
+  body_type: s.field("body_type", S.string),
+  capacity_tons: s.field("capacity_tons", S.float),
+  volume_m3: s.field("volume_m3", S.float),
+  location_city: s.field("location_city", S.string),
+  desired_directions: s.field("desired_directions", S.array(S.string)),
+  available_from: s.field("available_from", S.string),
+  backhaul_ready: s.field("backhaul_ready", S.bool),
+  status: s.field("status", S.string),
+})
+
+let truckListSchema = S.object(s => s.field("items", S.array(truckAvailabilitySchema)))
+
+let calendarEntrySchema: S.t<Domain.calendarEntry> = S.object((s): Domain.calendarEntry => {
+  id: s.field("id", S.string),
+  vehicle_id: s.field("vehicle_id", S.string),
+  status: s.field("status", S.string),
+  starts_at: s.field("starts_at", S.string),
+  ends_at: s.field("ends_at", S.string),
+  note: s.field("note", S.null(S.string)),
+})
+
+let calendarListSchema = S.object(s => s.field("items", S.array(calendarEntrySchema)))
+
+let matchedCargoSchema: S.t<Domain.matchedCargo> = S.object((s): Domain.matchedCargo => {
+  cargo: s.field("cargo", cargoSummarySchema),
+  match_score: s.field("match_score", S.int),
+  distance_to_origin_km: s.field("distance_to_origin_km", S.float),
+  reason: s.field("reason", S.string),
+})
+
+let matchedCargoListSchema = S.object(s => s.field("items", S.array(matchedCargoSchema)))
+
+let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
+  S.parseJsonStringOrThrow(rawJson, authSessionSchema)
+
+let parseOrganizationJson = (rawJson: string): Domain.organization =>
+  S.parseJsonStringOrThrow(rawJson, organizationSchema)
+
+let parseVehicleJson = (rawJson: string): Domain.vehicle =>
+  S.parseJsonStringOrThrow(rawJson, vehicleSchema)
+
+let parseVehicleListJson = (rawJson: string): array<Domain.vehicle> =>
+  S.parseJsonStringOrThrow(rawJson, vehicleListSchema)
+
+let parseDriverJson = (rawJson: string): Domain.driver =>
+  S.parseJsonStringOrThrow(rawJson, driverSchema)
+
+let parseDriverListJson = (rawJson: string): array<Domain.driver> =>
+  S.parseJsonStringOrThrow(rawJson, driverListSchema)
+
+let parseDocumentJson = (rawJson: string): Domain.documentRecord =>
+  S.parseJsonStringOrThrow(rawJson, documentSchema)
+
+let parseDocumentListJson = (rawJson: string): array<Domain.documentRecord> =>
+  S.parseJsonStringOrThrow(rawJson, documentListSchema)
+
 let parseCargoJson = (rawJson: string): Domain.cargoSummary =>
   S.parseJsonStringOrThrow(rawJson, cargoSummarySchema)
 
@@ -71,3 +228,18 @@ let parseCargoListJson = (rawJson: string): array<Domain.cargoSummary> =>
 
 let parseShipmentJson = (rawJson: string): Domain.shipmentSummary =>
   S.parseJsonStringOrThrow(rawJson, shipmentSummarySchema)
+
+let parseTruckJson = (rawJson: string): Domain.truckAvailability =>
+  S.parseJsonStringOrThrow(rawJson, truckAvailabilitySchema)
+
+let parseTruckListJson = (rawJson: string): array<Domain.truckAvailability> =>
+  S.parseJsonStringOrThrow(rawJson, truckListSchema)
+
+let parseCalendarEntryJson = (rawJson: string): Domain.calendarEntry =>
+  S.parseJsonStringOrThrow(rawJson, calendarEntrySchema)
+
+let parseCalendarListJson = (rawJson: string): array<Domain.calendarEntry> =>
+  S.parseJsonStringOrThrow(rawJson, calendarListSchema)
+
+let parseMatchedCargoListJson = (rawJson: string): array<Domain.matchedCargo> =>
+  S.parseJsonStringOrThrow(rawJson, matchedCargoListSchema)

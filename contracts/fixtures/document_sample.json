@@ -1,0 +1,14 @@
+{
+  "id": "doc-demo-1",
+  "organization_id": "org-demo-carrier",
+  "category": "verification",
+  "doc_type": "company_registration",
+  "title": "Справка о государственной регистрации ТОО",
+  "s3_bucket": "gruz-active-docs",
+  "s3_key": "orgs/org-demo-carrier/verification/2026-12-09/reg_cert.pdf",
+  "mime_type": "application/pdf",
+  "eds_signed": true,
+  "expires_at": null,
+  "retention_until": "2031-12-09",
+  "legal_hold": false
+}

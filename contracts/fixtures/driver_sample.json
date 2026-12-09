@@ -1,0 +1,12 @@
+{
+  "id": "drv-demo-1",
+  "organization_id": "org-demo-carrier",
+  "full_name": "Серик Нурланов",
+  "iin": "860714301928",
+  "phone": "+77058123309",
+  "license_number": "KZ 04918273",
+  "license_categories": ["B", "C", "CE", "ADR"],
+  "license_expires_at": "2029-05-14",
+  "passport_expires_at": "2031-11-20",
+  "verification_status": "verified"
+}

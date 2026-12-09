@@ -1,0 +1,17 @@
+{
+  "id": "trk-demo-1",
+  "carrier_org_id": "org-demo-carrier",
+  "carrier_name": "ТОО «АлматыТрансЛогистик»",
+  "carrier_verification": "verified",
+  "vehicle_id": "veh-demo-1",
+  "vehicle_label": "Volvo FH 500",
+  "plate_number": "02 745 KZ 02",
+  "body_type": "tent",
+  "capacity_tons": 22.0,
+  "volume_m3": 92.0,
+  "location_city": "Алматы",
+  "desired_directions": ["KZ-RU", "KZ-CN"],
+  "available_from": "2026-12-11",
+  "backhaul_ready": true,
+  "status": "active"
+}

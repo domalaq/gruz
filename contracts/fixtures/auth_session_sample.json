@@ -1,0 +1,20 @@
+{
+  "token": "demo-signed-token.sig",
+  "user": {
+    "id": "usr-demo-carrier",
+    "organization_id": "org-demo-carrier",
+    "full_name": "Даурен Искаков",
+    "phone": "+77773194420",
+    "email": "dispatch@almatytrans.kz",
+    "user_role": "owner"
+  },
+  "organization": {
+    "id": "org-demo-carrier",
+    "legal_form": "TOO",
+    "bin_iin": "000000000000",
+    "name": "ТОО «АлматыТрансЛогистик»",
+    "role_type": "transport_company",
+    "verification_status": "verified",
+    "verification_note": null
+  }
+}
