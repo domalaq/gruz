@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ГРУЗ.КОМ — Цифровая логистическая платформа (Прототип)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Prototype Control Bar -->
+  <div class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-pill">PROTOTYPE</span>
+      <span class="proto-hint">Переключение роли пользователя:</span>
+      <div class="role-switcher" id="roleSwitcher">
+        <button class="role-btn active" data-role="shipper">
+          <span class="role-dot shipper"></span>Заказчик
+        </button>
+        <button class="role-btn" data-role="carrier">
+          <span class="role-dot carrier"></span>Перевозчик
+        </button>
+        <button class="role-btn" data-role="driver">
+          <span class="role-dot driver"></span>Водитель (моб.)
+        </button>
+      </div>
+    </div>
+    <div class="proto-bar-right">
+      <button class="proto-quick-btn" id="quickOpenCardBtn">
+        Открыть Единую карточку рейса #0842
+      </button>
+    </div>
+  </div>
+
+  <!-- Main Desktop / Mobile App Shell -->
+  <div class="app-shell" id="appShell">
+    <!-- Sidebar (hidden in Driver Mobile Mode) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 17h4V5H2v12h3"/>
+            <path d="M20 17h2v-3.34a4 4 0 0 0-1.17-2.83L19 9h-5"/>
+            <path d="M14 17h1"/>
+            <circle cx="7.5" cy="17.5" r="2.5"/>
+            <circle cx="17.5" cy="17.5" r="2.5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">ГРУЗ.КОМ</div>
+          <div class="brand-tagline">Вся логистика в одном месте</div>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="sideNav"></nav>
+
+      <div class="sidebar-footer" id="sidebarProfile"></div>
+    </aside>
+
+    <!-- Content Area -->
+    <div class="main-column">
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Меню">☰</button>
+          <div>
+            <h1 class="page-title" id="pageTitle">Главная</h1>
+            <div class="page-subtitle" id="pageSubtitle">От заявки до доставки — всё под контролем</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button class="topbar-ai-btn" id="openAiDrawerBtn">
+            <span class="ai-sparkle">✦</span> AI-диспетчер
+          </button>
+          <div class="notif-wrap">
+            <button class="icon-btn" id="notifBtn" title="Уведомления">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="notif-badge" id="notifBadge">3</span>
+            </button>
+            <div class="notif-dropdown hidden" id="notifDropdown"></div>
+          </div>
+          <div class="company-chip" id="companyChip"></div>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace"></main>
+    </div>
+  </div>
+
+  <!-- AI Assistant Drawer -->
+  <div class="drawer-backdrop hidden" id="aiDrawerBackdrop"></div>
+  <aside class="ai-drawer hidden" id="aiDrawer">
+    <div class="ai-drawer-header">
+      <div>
+        <div class="ai-drawer-title"><span class="ai-sparkle">✦</span> AI-диспетчер «Груз.ком»</div>
+        <div class="ai-drawer-sub">Создать заявку из текста, оценить ставку или проверить документы</div>
+      </div>
+      <button class="close-btn" id="closeAiDrawerBtn">✕</button>
+    </div>
+    <div class="ai-quick-prompts">
+      <button class="ai-chip" data-prompt="Алматы — Новосибирск, 20 тонн, тент, строительные материалы, загрузка 10 декабря">Создать заявку из текста</button>
+      <button class="ai-chip" data-prompt="Рассчитай ориентировочную стоимость Алматы — Урумчи, 20т рефрижератор">Оценить ставку KZ → CN</button>
+      <button class="ai-chip" data-prompt="Какие документы нужны для перевозки Казахстан — Китай через Хоргос?">Документы на Китай</button>
+      <button class="ai-chip" data-prompt="Проверь сроки действия моих документов">Проверка сроков документов</button>
+    </div>
+    <div class="ai-messages" id="aiMessages"></div>
+    <form class="ai-input-bar" id="aiForm">
+      <input type="text" id="aiInput" placeholder="Опишите груз или задайте вопрос..." autocomplete="off" />
+      <button type="submit" class="btn btn-primary">Отправить</button>
+    </form>
+  </aside>
+
+  <!-- Generic Modal -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-box" id="modalBox"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
