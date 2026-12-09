@@ -1,0 +1,16 @@
+{
+  "name": "gruz-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/client-shared",
+    "frontend",
+    "mobile"
+  ],
+  "scripts": {
+    "res:build": "npm --workspace packages/client-shared run res:build && npm --workspace frontend run res:build && npm --workspace mobile run res:build",
+    "res:clean": "npm --workspace packages/client-shared run res:clean && npm --workspace frontend run res:clean && npm --workspace mobile run res:clean",
+    "test:contracts": "node --test packages/client-shared/tests/contracts.test.mjs",
+    "build": "npm run res:build && npm --workspace frontend run build"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "019b04e8-7c10-7000-8000-000000000901",
+  "code": "CRG-2026-0901",
+  "origin_city": "Алматы",
+  "destination_city": "Новосибирск",
+  "corridor": "KZ-RU",
+  "cargo_name": "Строительные материалы (профлист, паллеты)",
+  "weight_tons": 20.0,
+  "body_type": "tent",
+  "price_kzt": 720000,
+  "payment_model": "SAFE",
+  "shipper_name": "ТОО «КазСтройМеталл»",
+  "shipper_verification": "verified",
+  "is_backhaul": false
+}

@@ -1,2 +1,14 @@
 .DS_Store
 *.log
+.env
+.env.local
+
+# Gleam / BEAM
+backend/build/
+
+# Node / ReScript / Vite
+node_modules/
+**/lib/
+**/*.res.mjs
+frontend/dist/
+.expo/

@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgis/postgis:18-3.7-alpine
+    container_name: gruz-postgres
+    environment:
+      POSTGRES_DB: gruz_dev
+      POSTGRES_USER: gruz
+      POSTGRES_PASSWORD: gruz_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gruz -d gruz_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    # Local S3-compatible mock for PS Cloud Object Storage (object.pscloud.io)
+    image: minio/minio:latest
+    container_name: gruz-s3-local
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: gruz_minio
+      MINIO_ROOT_PASSWORD: gruz_minio_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: gruz-mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+volumes:
+  pg_data:
+  minio_data:

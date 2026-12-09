@@ -1,0 +1,23 @@
+{
+  "name": "@gruz/frontend",
+  "jsx": {
+    "version": 4
+  },
+  "sources": [
+    {
+      "dir": "src",
+      "subdirs": true
+    }
+  ],
+  "package-specs": [
+    {
+      "module": "esmodule",
+      "in-source": true
+    }
+  ],
+  "suffix": ".res.mjs",
+  "dependencies": [
+    "@rescript/react",
+    "@gruz/client-shared"
+  ]
+}

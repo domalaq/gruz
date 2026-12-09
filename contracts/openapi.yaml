@@ -1,0 +1,144 @@
+openapi: 3.1.0
+info:
+  title: ГРУЗ.КОМ Platform API
+  version: 0.1.0
+  description: Shared REST/JSON contract between Gleam backend and ReScript Web + Mobile clients.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/cargos:
+    get:
+      summary: List open cargos on freight exchange
+      responses:
+        "200":
+          description: Cargo list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CargoSummary"
+  /api/v1/shipments/{code}:
+    get:
+      summary: Get Unified Shipment Card
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Shipment summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShipmentSummary"
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, version]
+      properties:
+        status: { type: string, enum: [ok] }
+        service: { type: string }
+        version: { type: string }
+    PaymentModel:
+      type: string
+      enum: [SAFE, FREE]
+    VerificationStatus:
+      type: string
+      enum:
+        - unverified
+        - documents_uploaded
+        - under_review
+        - verified
+        - update_required
+        - suspended
+        - rejected
+    ShipmentStage:
+      type: string
+      enum:
+        - created
+        - carrier_found
+        - agreed
+        - docs_in_progress
+        - truck_assigned
+        - arrived_loading
+        - loaded
+        - departed
+        - border_crossing
+        - in_transit
+        - arrived_unloading
+        - delivered
+        - docs_closed
+        - paid
+    CargoSummary:
+      type: object
+      required:
+        - id
+        - code
+        - origin_city
+        - destination_city
+        - corridor
+        - cargo_name
+        - weight_tons
+        - body_type
+        - price_kzt
+        - payment_model
+        - shipper_name
+        - shipper_verification
+        - is_backhaul
+      properties:
+        id: { type: string }
+        code: { type: string }
+        origin_city: { type: string }
+        destination_city: { type: string }
+        corridor: { type: string }
+        cargo_name: { type: string }
+        weight_tons: { type: number }
+        body_type: { type: string }
+        price_kzt: { type: integer }
+        payment_model: { $ref: "#/components/schemas/PaymentModel" }
+        shipper_name: { type: string }
+        shipper_verification: { $ref: "#/components/schemas/VerificationStatus" }
+        is_backhaul: { type: boolean }
+    ShipmentSummary:
+      type: object
+      required:
+        - id
+        - code
+        - origin_city
+        - destination_city
+        - stage
+        - payment_model
+        - agreed_price_kzt
+        - platform_fee_kzt
+        - carrier_payout_kzt
+        - gps_sharing_enabled
+      properties:
+        id: { type: string }
+        code: { type: string }
+        origin_city: { type: string }
+        destination_city: { type: string }
+        stage: { $ref: "#/components/schemas/ShipmentStage" }
+        payment_model: { $ref: "#/components/schemas/PaymentModel" }
+        agreed_price_kzt: { type: integer }
+        platform_fee_kzt: { type: integer }
+        carrier_payout_kzt: { type: integer }
+        gps_sharing_enabled: { type: boolean }

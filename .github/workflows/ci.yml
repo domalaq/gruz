@@ -1,0 +1,37 @@
+name: CI (Gleam + ReScript + Contract Tests)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  backend-gleam:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          gleam-version: "1.19.2"
+      - name: Check formatting & run Gleam tests (including contract fixtures)
+        working-directory: backend
+        run: |
+          gleam format --check src test
+          gleam test
+
+  frontend-rescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+      - run: npm ci
+      - name: Compile ReScript workspaces & run contract tests
+        run: |
+          npm run res:build
+          npm run test:contracts
+      - name: Build Frontend Web SPA
+        run: npm --workspace frontend run build

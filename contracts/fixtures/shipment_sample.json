@@ -1,0 +1,12 @@
+{
+  "id": "019b04e8-7c10-7000-8000-000000000842",
+  "code": "GRZ-2026-0842",
+  "origin_city": "Алматы",
+  "destination_city": "Урумчи",
+  "stage": "border_crossing",
+  "payment_model": "SAFE",
+  "agreed_price_kzt": 880000,
+  "platform_fee_kzt": 18000,
+  "carrier_payout_kzt": 862000,
+  "gps_sharing_enabled": true
+}

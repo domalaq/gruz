@@ -1,0 +1,17 @@
+{
+  "name": "@gruz/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ГРУЗ.КОМ Driver Mobile App (React Native + ReScript — Stage 3)",
+  "scripts": {
+    "res:build": "rescript",
+    "res:clean": "rescript clean"
+  },
+  "dependencies": {
+    "@gruz/client-shared": "0.1.0"
+  },
+  "devDependencies": {
+    "rescript": "^12.0.0"
+  }
+}
