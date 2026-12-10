@@ -6,7 +6,7 @@
 @val external jsonParse: string => {..} = "JSON.parse"
 @val external encodeURIComponent: string => string = "encodeURIComponent"
 
-type authMode = Login | Register
+type authMode = OtpLogin | PasswordLogin | Register
 type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks
 
 let apiRequest = async (
@@ -47,12 +47,18 @@ let apiRequest = async (
 @react.component
 let make = () => {
   let (session, setSession) = React.useState(() => None)
-  let (authMode, setAuthMode) = React.useState(() => Login)
+  let (authMode, setAuthMode) = React.useState(() => OtpLogin)
   let (tab, setTab) = React.useState(() => Profile)
   let (errorMsg, setErrorMsg) = React.useState(() => None)
   let (infoMsg, setInfoMsg) = React.useState(() => None)
 
-  // Login form state
+  // Phone + SMS/WhatsApp OTP Login state (primary auth UX)
+  let (otpPhone, setOtpPhone) = React.useState(() => "+7 (777) 319-44-20")
+  let (otpChannel, setOtpChannel) = React.useState(() => "sms")
+  let (otpCode, setOtpCode) = React.useState(() => "")
+  let (otpSent, setOtpSent) = React.useState(() => false)
+
+  // Password Login form state (corporate fallback)
   let (loginId, setLoginId) = React.useState(() => "+77773194420")
   let (loginPass, setLoginPass) = React.useState(() => "demo1234")
 
@@ -72,6 +78,7 @@ let make = () => {
   let (drivers, setDrivers) = React.useState(() => [])
   let (calendarEntries, setCalendarEntries) = React.useState(() => [])
   let (documents, setDocuments) = React.useState(() => [])
+  let (userSessions, setUserSessions) = React.useState(() => [])
   let (cargos, setCargos) = React.useState(() => [])
   let (trucks, setTrucks) = React.useState(() => [])
   let (matches, setMatches) = React.useState(() => [])
@@ -122,6 +129,10 @@ let make = () => {
     }
     switch await apiRequest(~path="/api/v1/documents", ~token=Some(token)) {
     | Ok(raw) => setDocuments(_ => Schemas.parseDocumentListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/auth/sessions", ~token=Some(token)) {
+    | Ok(raw) => setUserSessions(_ => Schemas.parseUserSessionListJson(raw))
     | Error(_) => ()
     }
     switch await apiRequest(~path="/api/v1/fleet/calendar", ~token=Some(token)) {
@@ -226,6 +237,113 @@ let make = () => {
     switch await apiRequest(~path=url) {
     | Ok(raw) => setMatches(_ => Schemas.parseMatchedCargoListJson(raw))
     | Error(msg) => setErrorMsg(_ => Some(msg))
+    }
+  }
+
+  let onRequestOtp = async (e: JsxEvent.Form.t) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    setInfoMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/auth/otp/request",
+      ~body=Some({"target": otpPhone, "channel": otpChannel, "purpose": "login"}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let receipt = Schemas.parseOtpReceiptJson(raw)
+      setOtpSent(_ => true)
+      switch receipt.dev_code {
+      | Some(code) =>
+        setOtpCode(_ => code)
+        setInfoMsg(_ => Some(
+          "Код отправлен на " ++
+          receipt.target ++
+          " (" ++
+          receipt.channel ++
+          "). Dev-код подставлен автоматически: " ++ code,
+        ))
+      | None => setInfoMsg(_ => Some("6-значный код отправлен на " ++ receipt.target))
+      }
+    }
+  }
+
+  let onVerifyOtp = async (e: JsxEvent.Form.t) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/auth/otp/verify",
+      ~body=Some({
+        "target": otpPhone,
+        "code": otpCode,
+        "purpose": "login",
+        "device_label": "Web Browser (OTP)",
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let parsed = jsonParse(raw)
+      let needsReg: bool = parsed["needs_registration"] == true
+      if needsReg {
+        setRegPhone(_ => parsed["phone"])
+        setAuthMode(_ => Register)
+        setInfoMsg(_ => Some("Телефон подтверждён! Завершите регистрацию компании (БИН/ИИН)."))
+      } else {
+        let s = Schemas.parseAuthSessionJson(raw)
+        setSession(_ => Some(s))
+        setOtpSent(_ => false)
+        setInfoMsg(_ => Some("Вход по SMS/OTP выполнен! Активна отзываемая сессия."))
+        await refreshWorkspace(s.token)
+      }
+    }
+  }
+
+  let onLogout = async (s: Domain.authSession) => {
+    let _ = await apiRequest(~method="POST", ~path="/api/v1/auth/logout", ~token=Some(s.token))
+    setSession(_ => None)
+    setInfoMsg(_ => Some("Сессия отозвана. Вы вышли из аккаунта."))
+  }
+
+  let onRevokeSession = async (sessionId: string, s: Domain.authSession) => {
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/auth/sessions/" ++ sessionId ++ "/revoke",
+      ~token=Some(s.token),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      if sessionId == s.session_id {
+        setSession(_ => None)
+        setInfoMsg(_ => Some("Текущая сессия отозвана."))
+      } else {
+        setInfoMsg(_ => Some("Доступ устройства немедленно отозван."))
+        await refreshWorkspace(s.token)
+      }
+    }
+  }
+
+  let onInviteDriver = async (driverId: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/fleet/drivers/" ++ driverId ++ "/invite",
+      ~token=Some(s.token),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      let parsed = jsonParse(raw)
+      let phone: string = parsed["phone"]
+      let devCode = parsed["dev_code"]
+      setInfoMsg(_ => Some(
+        "SMS-приглашение отправлено водителю на " ++
+        phone ++
+        (devCode != Nullable.null ? " (dev-код: " ++ devCode ++ ")" : ""),
+      ))
     }
   }
 
@@ -389,10 +507,7 @@ let make = () => {
           </span>
           <button
             className="btn btn-outline"
-            onClick={_ => {
-              setSession(_ => None)
-              setInfoMsg(_ => None)
-            }}>
+            onClick={_ => {let _ = onLogout(s)}}>
             {React.string("Выйти")}
           </button>
         </div>
@@ -413,19 +528,75 @@ let make = () => {
       <div className="card" style={{maxWidth: "560px", margin: "0 auto"}}>
         <div className="tabs">
           <button
-            className={"tab-btn " ++ (authMode == Login ? "active" : "")}
-            onClick={_ => setAuthMode(_ => Login)}>
-            {React.string("Вход")}
+            className={"tab-btn " ++ (authMode == OtpLogin ? "active" : "")}
+            onClick={_ => setAuthMode(_ => OtpLogin)}>
+            {React.string("Вход по SMS / WhatsApp")}
+          </button>
+          <button
+            className={"tab-btn " ++ (authMode == PasswordLogin ? "active" : "")}
+            onClick={_ => setAuthMode(_ => PasswordLogin)}>
+            {React.string("По паролю")}
           </button>
           <button
             className={"tab-btn " ++ (authMode == Register ? "active" : "")}
             onClick={_ => setAuthMode(_ => Register)}>
-            {React.string("Регистрация компании (БИН/ИИН)")}
+            {React.string("Регистрация (БИН/ИИН)")}
           </button>
         </div>
 
         {switch authMode {
-        | Login =>
+        | OtpLogin =>
+          <div>
+            <div className="alert alert-info">
+              {React.string(
+                "Основной вход без пароля: введите номер РК (например +7 777 319 44 20 или телефон водителя +7 705 812 33 09).",
+              )}
+            </div>
+            <form onSubmit={e => {let _ = onRequestOtp(e)}}>
+              <div className="grid-2">
+                <div className="field">
+                  <label> {React.string("Телефон (РК)")} </label>
+                  <input
+                    className="input"
+                    value={otpPhone}
+                    onChange={e => setOtpPhone(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                </div>
+                <div className="field">
+                  <label> {React.string("Канал доставки")} </label>
+                  <select
+                    className="select"
+                    value={otpChannel}
+                    onChange={e => setOtpChannel(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="sms"> {React.string("SMS (Mobizon / SMSC.kz)")} </option>
+                    <option value="whatsapp"> {React.string("WhatsApp")} </option>
+                  </select>
+                </div>
+              </div>
+              <button className="btn btn-primary" type_="submit">
+                {React.string(otpSent ? "Отправить код повторно" : "Получить 6-значный код")}
+              </button>
+            </form>
+            {otpSent
+              ? <form
+                  style={{marginTop: "14px", paddingTop: "14px", borderTop: "1px solid #e2e8f0"}}
+                  onSubmit={e => {let _ = onVerifyOtp(e)}}>
+                  <div className="field">
+                    <label> {React.string("Код из SMS / WhatsApp")} </label>
+                    <input
+                      className="input"
+                      value={otpCode}
+                      placeholder="123456"
+                      onChange={e => setOtpCode(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                  <button className="btn btn-emerald" type_="submit">
+                    {React.string("Подтвердить код и войти")}
+                  </button>
+                </form>
+              : React.null}
+          </div>
+        | PasswordLogin =>
           <form onSubmit={e => {let _ = onLogin(e)}}>
             <div className="alert alert-info">
               {React.string("Демо-перевозчик: +77773194420 / demo1234 (запустите make backend-run)")}
@@ -606,6 +777,41 @@ let make = () => {
                     "Примечание (Раздел 3.4 ТЗ): отметка «Проверен» означает прохождение внутренней проверки платформы «Груз.ком» и не является государственной аккредитацией.",
                   )}
                 </p>
+              </div>
+
+              <div className="card">
+                <h3 style={{marginBottom: "10px", fontSize: "15px"}}>
+                  {React.string("Активные устройства и сессии (Раздел 25.1)")}
+                </h3>
+                {userSessions
+                ->Array.map((ses: Domain.userSessionInfo) =>
+                  <div
+                    key={ses.id}
+                    style={{
+                      padding: "10px 0",
+                      borderBottom: "1px solid #f1f5f9",
+                    }}>
+                    <div className="row">
+                      <div>
+                        <strong> {React.string(ses.device_label)} </strong>
+                        <p className="muted">
+                          {React.string(
+                            (ses.id == s.session_id ? "Текущее устройство • " : "") ++
+                            (ses.revoked ? "Отозвана" : "Активна"),
+                          )}
+                        </p>
+                      </div>
+                      {ses.revoked
+                        ? <span className="badge badge-neutral"> {React.string("Отозвана")} </span>
+                        : <button
+                            className="btn btn-outline"
+                            onClick={_ => {let _ = onRevokeSession(ses.id, s)}}>
+                            {React.string("Отозвать")}
+                          </button>}
+                    </div>
+                  </div>
+                )
+                ->React.array}
               </div>
 
               <div className="card">
@@ -801,6 +1007,13 @@ let make = () => {
                       d.license_expires_at ++ ")",
                     )}
                   </p>
+                  <div style={{marginTop: "10px"}}>
+                    <button
+                      className="btn btn-outline"
+                      onClick={_ => {let _ = onInviteDriver(d.id, s)}}>
+                      {React.string("Отправить SMS-приглашение водителю")}
+                    </button>
+                  </div>
                 </div>
               )
               ->React.array}

@@ -51,7 +51,23 @@ pub type UserProfile {
 }
 
 pub type AuthSession {
-  AuthSession(token: String, user: UserProfile, organization: Organization)
+  AuthSession(
+    token: String,
+    refresh_token: String,
+    session_id: String,
+    user: UserProfile,
+    organization: Organization,
+  )
+}
+
+pub type UserSessionInfo {
+  UserSessionInfo(
+    id: String,
+    device_label: String,
+    created_at: String,
+    last_used_at: String,
+    revoked: Bool,
+  )
 }
 
 pub fn legal_form_to_string(lf: LegalForm) -> String {
@@ -234,6 +250,8 @@ pub fn user_profile_decoder() -> decode.Decoder(UserProfile) {
 pub fn auth_session_encoder(session: AuthSession) -> json.Json {
   json.object([
     #("token", json.string(session.token)),
+    #("refresh_token", json.string(session.refresh_token)),
+    #("session_id", json.string(session.session_id)),
     #("user", user_profile_encoder(session.user)),
     #("organization", organization_encoder(session.organization)),
   ])
@@ -241,7 +259,40 @@ pub fn auth_session_encoder(session: AuthSession) -> json.Json {
 
 pub fn auth_session_decoder() -> decode.Decoder(AuthSession) {
   use token <- decode.field("token", decode.string)
+  use refresh_token <- decode.field("refresh_token", decode.string)
+  use session_id <- decode.field("session_id", decode.string)
   use user <- decode.field("user", user_profile_decoder())
   use organization <- decode.field("organization", organization_decoder())
-  decode.success(AuthSession(token:, user:, organization:))
+  decode.success(AuthSession(
+    token:,
+    refresh_token:,
+    session_id:,
+    user:,
+    organization:,
+  ))
+}
+
+pub fn user_session_info_encoder(info: UserSessionInfo) -> json.Json {
+  json.object([
+    #("id", json.string(info.id)),
+    #("device_label", json.string(info.device_label)),
+    #("created_at", json.string(info.created_at)),
+    #("last_used_at", json.string(info.last_used_at)),
+    #("revoked", json.bool(info.revoked)),
+  ])
+}
+
+pub fn user_session_info_decoder() -> decode.Decoder(UserSessionInfo) {
+  use id <- decode.field("id", decode.string)
+  use device_label <- decode.field("device_label", decode.string)
+  use created_at <- decode.field("created_at", decode.string)
+  use last_used_at <- decode.field("last_used_at", decode.string)
+  use revoked <- decode.field("revoked", decode.bool)
+  decode.success(UserSessionInfo(
+    id:,
+    device_label:,
+    created_at:,
+    last_used_at:,
+    revoked:,
+  ))
 }

@@ -1,11 +1,93 @@
-//// Password hashing and signed session tokens using BEAM crypto (gleam_crypto).
+//// Password hashing, OTP generation/hashing, KZ phone normalization,
+//// and signed revocable session tokens using BEAM crypto (gleam_crypto).
 
 import gleam/bit_array
 import gleam/crypto
+import gleam/int
+import gleam/list
 import gleam/string
 
 pub type TokenClaims {
-  TokenClaims(user_id: String, org_id: String, user_role: String)
+  TokenClaims(
+    user_id: String,
+    org_id: String,
+    user_role: String,
+    session_id: String,
+  )
+}
+
+/// Normalizes Kazakhstan mobile phone numbers into E.164 (`+77XXXXXXXXX`).
+/// Accepts formats like `8 (777) 319-44-20`, `77773194420`, `+7 701 542 88 10`.
+pub fn normalize_kz_phone(raw: String) -> Result(String, String) {
+  let digits =
+    raw
+    |> string.to_graphemes
+    |> list.filter(fn(ch) {
+      case int.parse(ch) {
+        Ok(_) -> True
+        Error(_) -> False
+      }
+    })
+    |> string.concat
+
+  let normalized = case string.length(digits), string.slice(digits, 0, 1) {
+    11, "8" -> Ok("+7" <> string.slice(digits, 1, 10))
+    11, "7" -> Ok("+" <> digits)
+    10, "7" -> Ok("+7" <> digits)
+    _, _ ->
+      Error("Введите казахстанский номер телефона в формате +7 (7XX) XXX-XX-XX")
+  }
+
+  case normalized {
+    Ok(phone) ->
+      case string.starts_with(phone, "+77") && string.length(phone) == 12 {
+        True -> Ok(phone)
+        False ->
+          Error("Номер должен начинаться с +7 7XX (мобильный оператор РК)")
+      }
+    Error(e) -> Error(e)
+  }
+}
+
+/// Generates a cryptographically random 6-digit numeric OTP string ("000000".."999999").
+pub fn generate_otp_code() -> String {
+  let bytes = crypto.strong_random_bytes(4)
+  let n = case bytes {
+    <<a:int-unsigned-size(32)>> -> a % 1_000_000
+    _ -> 482_910
+  }
+  n
+  |> int.to_string
+  |> string.pad_start(to: 6, with: "0")
+}
+
+/// SHA-256 hex digest (64 lowercase hex chars) for hashing refresh tokens & OTP codes.
+pub fn sha256_hex(value: String) -> String {
+  crypto.hash(crypto.Sha256, bit_array.from_string(value))
+  |> bit_array.base16_encode
+  |> string.lowercase
+}
+
+/// Computes a salted HMAC-SHA256 hex hash for an OTP code bound to its target + purpose.
+pub fn hash_otp(
+  target: String,
+  purpose: String,
+  code: String,
+  secret: String,
+) -> String {
+  crypto.hmac(
+    bit_array.from_string(target <> ":" <> purpose <> ":" <> code),
+    crypto.Sha256,
+    bit_array.from_string(secret),
+  )
+  |> bit_array.base16_encode
+  |> string.lowercase
+}
+
+/// Generates a 256-bit cryptographically random refresh token.
+pub fn generate_refresh_token() -> String {
+  "grz_rt_"
+  <> { crypto.strong_random_bytes(32) |> bit_array.base64_url_encode(False) }
 }
 
 /// Hashes a password with a random 16-byte salt using iterated HMAC-SHA256.
@@ -44,10 +126,16 @@ fn iterate_hmac(acc: BitArray, key: BitArray, remaining: Int) -> BitArray {
   }
 }
 
-/// Signs a stateless bearer token `<base64url_payload>.<base64url_sig>`.
+/// Signs a stateless access token bound to a revocable `session_id`.
 pub fn sign_token(claims: TokenClaims, secret: String) -> String {
   let payload =
-    claims.user_id <> "|" <> claims.org_id <> "|" <> claims.user_role
+    claims.user_id
+    <> "|"
+    <> claims.org_id
+    <> "|"
+    <> claims.user_role
+    <> "|"
+    <> claims.session_id
   let encoded =
     payload
     |> bit_array.from_string
@@ -62,7 +150,7 @@ pub fn sign_token(claims: TokenClaims, secret: String) -> String {
   encoded <> "." <> sig
 }
 
-/// Verifies signature and extracts claims from a bearer token.
+/// Verifies signature and extracts claims from an access token.
 pub fn verify_token(token: String, secret: String) -> Result(TokenClaims, Nil) {
   case string.split(token, ".") {
     [encoded, provided_sig] -> {
@@ -88,8 +176,8 @@ pub fn verify_token(token: String, secret: String) -> Result(TokenClaims, Nil) {
                 Error(Nil) -> Error(Nil)
                 Ok(raw) ->
                   case string.split(raw, "|") {
-                    [user_id, org_id, user_role] ->
-                      Ok(TokenClaims(user_id:, org_id:, user_role:))
+                    [user_id, org_id, user_role, session_id] ->
+                      Ok(TokenClaims(user_id:, org_id:, user_role:, session_id:))
                     _ -> Error(Nil)
                   }
               }
@@ -107,6 +195,8 @@ pub fn random_id(prefix: String) -> String {
   prefix
   <> "-"
   <> {
-    crypto.strong_random_bytes(8) |> bit_array.base16_encode |> string.lowercase
+    crypto.strong_random_bytes(8)
+    |> bit_array.base16_encode
+    |> string.lowercase
   }
 }

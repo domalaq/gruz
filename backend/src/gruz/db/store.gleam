@@ -18,7 +18,7 @@ import gruz/domain/fleet.{type Driver, type Vehicle, Driver, Vehicle}
 import gruz/domain/matching.{type MatchCriteria}
 import gruz/domain/organization.{
   type LegalForm, type Organization, type OrganizationRole, type UserProfile,
-  Organization, UserProfile,
+  type UserSessionInfo, Organization, UserProfile, UserSessionInfo,
 }
 import gruz/domain/settlement
 import gruz/domain/shipment.{type CargoSummary, CargoSummary}
@@ -26,7 +26,27 @@ import gruz/domain/verification.{type VerificationStatus}
 import pog
 
 pub type StoredUser {
-  StoredUser(profile: UserProfile, password_hash: String)
+  StoredUser(profile: UserProfile, password_hash: Option(String))
+}
+
+pub type MemOtp {
+  MemOtp(
+    target: String,
+    purpose: String,
+    code_hash: String,
+    attempts: Int,
+    consumed: Bool,
+  )
+}
+
+pub type MemSession {
+  MemSession(
+    id: String,
+    user_id: String,
+    refresh_hash: String,
+    device_label: String,
+    revoked: Bool,
+  )
 }
 
 pub type StoreState {
@@ -34,6 +54,8 @@ pub type StoreState {
     pg: Option(pog.Connection),
     orgs: Dict(String, Organization),
     users: Dict(String, StoredUser),
+    otps: List(MemOtp),
+    sessions: List(MemSession),
     vehicles: List(Vehicle),
     drivers: List(Driver),
     calendar: List(CalendarEntry),
@@ -98,6 +120,41 @@ pub type Message {
     reply: Subject(Result(TruckAvailability, String)),
   )
   MatchBackhaul(criteria: MatchCriteria, reply: Subject(List(MatchedCargo)))
+  CreateOtp(
+    target: String,
+    channel: String,
+    purpose: String,
+    code_hash: String,
+    reply: Subject(Result(String, String)),
+  )
+  VerifyOtp(
+    target: String,
+    purpose: String,
+    code_hash: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  FindOrProvisionByPhone(
+    phone: String,
+    reply: Subject(Result(Option(#(UserProfile, Organization)), String)),
+  )
+  CreateUserSession(
+    user_id: String,
+    refresh_hash: String,
+    device_label: String,
+    reply: Subject(Result(String, String)),
+  )
+  IsSessionActive(session_id: String, reply: Subject(Bool))
+  RotateSession(
+    old_hash: String,
+    new_hash: String,
+    reply: Subject(Result(#(String, UserProfile, Organization), String)),
+  )
+  ListUserSessions(user_id: String, reply: Subject(List(UserSessionInfo)))
+  RevokeUserSession(
+    user_id: String,
+    session_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
 }
 
 pub type Store =
@@ -211,6 +268,75 @@ pub fn match_backhaul(
   criteria: MatchCriteria,
 ) -> List(MatchedCargo) {
   process.call(store, 5000, fn(reply) { MatchBackhaul(criteria:, reply:) })
+}
+
+pub fn create_otp(
+  store: Store,
+  target: String,
+  channel: String,
+  purpose: String,
+  code_hash: String,
+) -> Result(String, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateOtp(target:, channel:, purpose:, code_hash:, reply:)
+  })
+}
+
+pub fn verify_otp(
+  store: Store,
+  target: String,
+  purpose: String,
+  code_hash: String,
+) -> Result(Nil, String) {
+  process.call(store, 5000, fn(reply) {
+    VerifyOtp(target:, purpose:, code_hash:, reply:)
+  })
+}
+
+pub fn find_or_provision_by_phone(
+  store: Store,
+  phone: String,
+) -> Result(Option(#(UserProfile, Organization)), String) {
+  process.call(store, 5000, fn(reply) { FindOrProvisionByPhone(phone:, reply:) })
+}
+
+pub fn create_session(
+  store: Store,
+  user_id: String,
+  refresh_hash: String,
+  device_label: String,
+) -> Result(String, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateUserSession(user_id:, refresh_hash:, device_label:, reply:)
+  })
+}
+
+pub fn is_session_active(store: Store, session_id: String) -> Bool {
+  process.call(store, 5000, fn(reply) { IsSessionActive(session_id:, reply:) })
+}
+
+pub fn rotate_session(
+  store: Store,
+  old_hash: String,
+  new_hash: String,
+) -> Result(#(String, UserProfile, Organization), String) {
+  process.call(store, 5000, fn(reply) {
+    RotateSession(old_hash:, new_hash:, reply:)
+  })
+}
+
+pub fn list_sessions(store: Store, user_id: String) -> List(UserSessionInfo) {
+  process.call(store, 5000, fn(reply) { ListUserSessions(user_id:, reply:) })
+}
+
+pub fn revoke_session(
+  store: Store,
+  user_id: String,
+  session_id: String,
+) -> Result(Nil, String) {
+  process.call(store, 5000, fn(reply) {
+    RevokeUserSession(user_id:, session_id:, reply:)
+  })
 }
 
 fn handle_message(
@@ -571,6 +697,313 @@ fn handle_message(
       process.send(reply, matching.rank_matches(candidates, criteria))
       actor.continue(state)
     }
+
+    CreateOtp(target, channel, purpose, code_hash, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.create_otp_challenge(
+              conn,
+              target,
+              channel,
+              purpose,
+              code_hash,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let id = security.random_id("otp")
+          let entry =
+            MemOtp(target:, purpose:, code_hash:, attempts: 0, consumed: False)
+          let next = StoreState(..state, otps: [entry, ..state.otps])
+          process.send(reply, Ok(id))
+          actor.continue(next)
+        }
+      }
+
+    VerifyOtp(target, purpose, code_hash, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.verify_and_consume_otp(conn, target, purpose, code_hash),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let found =
+            list.find(state.otps, fn(o) {
+              o.target == target && o.purpose == purpose && !o.consumed
+            })
+          case found {
+            Error(Nil) -> {
+              process.send(
+                reply,
+                Error("Код истёк или не найден. Запросите новый код"),
+              )
+              actor.continue(state)
+            }
+            Ok(otp) ->
+              case otp.attempts >= 5 {
+                True -> {
+                  process.send(
+                    reply,
+                    Error("Превышено число попыток. Запросите новый код"),
+                  )
+                  actor.continue(state)
+                }
+                False ->
+                  case otp.code_hash == code_hash {
+                    True -> {
+                      let updated =
+                        list.map(state.otps, fn(o) {
+                          case o == otp {
+                            True -> MemOtp(..o, consumed: True)
+                            False -> o
+                          }
+                        })
+                      process.send(reply, Ok(Nil))
+                      actor.continue(StoreState(..state, otps: updated))
+                    }
+                    False -> {
+                      let updated =
+                        list.map(state.otps, fn(o) {
+                          case o == otp {
+                            True -> MemOtp(..o, attempts: o.attempts + 1)
+                            False -> o
+                          }
+                        })
+                      process.send(reply, Error("Неверный код подтверждения"))
+                      actor.continue(StoreState(..state, otps: updated))
+                    }
+                  }
+              }
+          }
+        }
+      }
+
+    FindOrProvisionByPhone(phone, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.find_or_provision_user_by_phone(conn, phone),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let existing =
+            state.users
+            |> dict.values
+            |> list.find(fn(u) { u.profile.phone == phone })
+          case existing {
+            Ok(stored) ->
+              case dict.get(state.orgs, stored.profile.organization_id) {
+                Ok(org) -> {
+                  process.send(reply, Ok(Some(#(stored.profile, org))))
+                  actor.continue(state)
+                }
+                Error(Nil) -> {
+                  process.send(reply, Ok(None))
+                  actor.continue(state)
+                }
+              }
+            Error(Nil) -> {
+              case list.find(state.drivers, fn(d) { d.phone == phone }) {
+                Ok(drv) ->
+                  case dict.get(state.orgs, drv.organization_id) {
+                    Ok(org) -> {
+                      let uid = security.random_id("usr")
+                      let profile =
+                        UserProfile(
+                          id: uid,
+                          organization_id: drv.organization_id,
+                          full_name: drv.full_name,
+                          phone: drv.phone,
+                          email: None,
+                          user_role: "driver",
+                        )
+                      let next =
+                        StoreState(
+                          ..state,
+                          users: dict.insert(
+                            state.users,
+                            uid,
+                            StoredUser(profile:, password_hash: None),
+                          ),
+                        )
+                      process.send(reply, Ok(Some(#(profile, org))))
+                      actor.continue(next)
+                    }
+                    Error(Nil) -> {
+                      process.send(reply, Ok(None))
+                      actor.continue(state)
+                    }
+                  }
+                Error(Nil) -> {
+                  process.send(reply, Ok(None))
+                  actor.continue(state)
+                }
+              }
+            }
+          }
+        }
+      }
+
+    CreateUserSession(user_id, refresh_hash, device_label, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.create_user_session(
+              conn,
+              user_id,
+              refresh_hash,
+              device_label,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let sid = security.random_id("ses")
+          let entry =
+            MemSession(
+              id: sid,
+              user_id:,
+              refresh_hash:,
+              device_label:,
+              revoked: False,
+            )
+          let next = StoreState(..state, sessions: [entry, ..state.sessions])
+          process.send(reply, Ok(sid))
+          actor.continue(next)
+        }
+      }
+
+    IsSessionActive(session_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.is_session_active(conn, session_id))
+          actor.continue(state)
+        }
+        None -> {
+          let active =
+            list.any(state.sessions, fn(s) { s.id == session_id && !s.revoked })
+          process.send(reply, active)
+          actor.continue(state)
+        }
+      }
+
+    RotateSession(old_hash, new_hash, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.rotate_refresh_session(conn, old_hash, new_hash),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case
+            list.find(state.sessions, fn(s) {
+              s.refresh_hash == old_hash && !s.revoked
+            })
+          {
+            Error(Nil) -> {
+              process.send(
+                reply,
+                Error("Сессия отозвана или refresh-токен недействителен"),
+              )
+              actor.continue(state)
+            }
+            Ok(ses) ->
+              case dict.get(state.users, ses.user_id) {
+                Ok(stored) ->
+                  case dict.get(state.orgs, stored.profile.organization_id) {
+                    Ok(org) -> {
+                      let updated =
+                        list.map(state.sessions, fn(s) {
+                          case s.id == ses.id {
+                            True -> MemSession(..s, refresh_hash: new_hash)
+                            False -> s
+                          }
+                        })
+                      process.send(reply, Ok(#(ses.id, stored.profile, org)))
+                      actor.continue(StoreState(..state, sessions: updated))
+                    }
+                    Error(Nil) -> {
+                      process.send(reply, Error("Организация не найдена"))
+                      actor.continue(state)
+                    }
+                  }
+                Error(Nil) -> {
+                  process.send(reply, Error("Пользователь не найден"))
+                  actor.continue(state)
+                }
+              }
+          }
+        }
+      }
+
+    ListUserSessions(user_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_user_sessions(conn, user_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            state.sessions
+            |> list.filter(fn(s) { s.user_id == user_id })
+            |> list.map(fn(s) {
+              UserSessionInfo(
+                id: s.id,
+                device_label: s.device_label,
+                created_at: "2026-12-10T10:00:00Z",
+                last_used_at: "2026-12-10T10:00:00Z",
+                revoked: s.revoked,
+              )
+            })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    RevokeUserSession(user_id, session_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.revoke_user_session(conn, user_id, session_id),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let exists =
+            list.any(state.sessions, fn(s) {
+              s.id == session_id && s.user_id == user_id && !s.revoked
+            })
+          case exists {
+            False -> {
+              process.send(reply, Error("Активная сессия не найдена"))
+              actor.continue(state)
+            }
+            True -> {
+              let updated =
+                list.map(state.sessions, fn(s) {
+                  case s.id == session_id && s.user_id == user_id {
+                    True -> MemSession(..s, revoked: True)
+                    False -> s
+                  }
+                })
+              process.send(reply, Ok(Nil))
+              actor.continue(StoreState(..state, sessions: updated))
+            }
+          }
+        }
+      }
   }
 }
 
@@ -629,7 +1062,7 @@ fn handle_mem_register(
       let stored =
         StoredUser(
           profile: profile,
-          password_hash: security.hash_password(input.password),
+          password_hash: Some(security.hash_password(input.password)),
         )
       let next =
         StoreState(
@@ -662,23 +1095,36 @@ fn handle_mem_auth(
       actor.continue(state)
     }
     Ok(stored) -> {
-      case security.verify_password(password, stored.password_hash) {
-        False -> {
-          process.send(reply, Error("Неверный телефон/email или пароль"))
+      case stored.password_hash {
+        None -> {
+          process.send(
+            reply,
+            Error("Для этого аккаунта настроен вход по SMS-коду (OTP)"),
+          )
           actor.continue(state)
         }
-        True -> {
-          case dict.get(state.orgs, stored.profile.organization_id) {
-            Ok(org) -> {
-              process.send(reply, Ok(#(stored.profile, org)))
+        Some(pw_hash) ->
+          case security.verify_password(password, pw_hash) {
+            False -> {
+              process.send(reply, Error("Неверный телефон/email или пароль"))
               actor.continue(state)
             }
-            Error(Nil) -> {
-              process.send(reply, Error("Организация пользователя не найдена"))
-              actor.continue(state)
+            True -> {
+              case dict.get(state.orgs, stored.profile.organization_id) {
+                Ok(org) -> {
+                  process.send(reply, Ok(#(stored.profile, org)))
+                  actor.continue(state)
+                }
+                Error(Nil) -> {
+                  process.send(
+                    reply,
+                    Error("Организация пользователя не найдена"),
+                  )
+                  actor.continue(state)
+                }
+              }
             }
           }
-        }
       }
     }
   }
@@ -709,7 +1155,7 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
         email: Some("dispatch@almatytrans.kz"),
         user_role: "owner",
       ),
-      password_hash: security.hash_password("demo1234"),
+      password_hash: Some(security.hash_password("demo1234")),
     )
 
   let demo_vehicle =
@@ -826,6 +1272,8 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     pg: pg,
     orgs: dict.from_list([#(org_id, demo_org)]),
     users: dict.from_list([#(user_id, demo_user)]),
+    otps: [],
+    sessions: [],
     vehicles: [demo_vehicle],
     drivers: [demo_driver],
     calendar: [demo_cal],

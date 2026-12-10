@@ -18,17 +18,27 @@ pub type S3Config {
   )
 }
 
+pub type OtpProvider {
+  DevConsole
+  MobizonKz(api_key: String)
+  SmscKz(login: String, password: String)
+}
+
 pub type AppConfig {
   AppConfig(
+    app_env: String,
     port: Int,
     secret_key_base: String,
     cors_origin: String,
     database_url: Option(String),
     s3: S3Config,
+    otp_provider: OtpProvider,
   )
 }
 
 pub fn load() -> AppConfig {
+  let app_env = envoy.get("APP_ENV") |> result.unwrap("development")
+
   let port =
     envoy.get("PORT")
     |> result.try(int.parse)
@@ -63,5 +73,24 @@ pub fn load() -> AppConfig {
       secret_key: envoy.get("S3_SECRET_KEY") |> result.unwrap("dev-secret"),
     )
 
-  AppConfig(port:, secret_key_base:, cors_origin:, database_url:, s3:)
+  let otp_provider = case envoy.get("SMS_PROVIDER") {
+    Ok("mobizon") ->
+      MobizonKz(api_key: envoy.get("MOBIZON_API_KEY") |> result.unwrap(""))
+    Ok("smsc") ->
+      SmscKz(
+        login: envoy.get("SMSC_LOGIN") |> result.unwrap(""),
+        password: envoy.get("SMSC_PASSWORD") |> result.unwrap(""),
+      )
+    _ -> DevConsole
+  }
+
+  AppConfig(
+    app_env:,
+    port:,
+    secret_key_base:,
+    cors_origin:,
+    database_url:,
+    s3:,
+    otp_provider:,
+  )
 }

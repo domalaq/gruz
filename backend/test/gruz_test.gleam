@@ -81,10 +81,59 @@ pub fn security_password_and_token_test() {
   assert security.verify_password("WrongPass", hashed) == False
 
   let claims =
-    security.TokenClaims(user_id: "usr-1", org_id: "org-1", user_role: "owner")
+    security.TokenClaims(
+      user_id: "usr-1",
+      org_id: "org-1",
+      user_role: "owner",
+      session_id: "ses-1",
+    )
   let token = security.sign_token(claims, "super-secret")
   assert security.verify_token(token, "super-secret") == Ok(claims)
   assert security.verify_token(token, "wrong-secret") == Error(Nil)
+
+  assert security.normalize_kz_phone("8 (777) 319-44-20") == Ok("+77773194420")
+  assert security.normalize_kz_phone("7015428810") == Ok("+77015428810")
+  assert security.normalize_kz_phone("+7 705 812 33 09") == Ok("+77058123309")
+  assert string.length(security.generate_otp_code()) == 6
+}
+
+pub fn otp_driver_invite_and_revocable_session_test() {
+  let assert Ok(app_store) = store.start(None)
+  let secret = "test-secret"
+  let phone = "+77058123309"
+  let code = "123456"
+  let hash = security.hash_otp(phone, "login", code, secret)
+  let assert Ok(_) = store.create_otp(app_store, phone, "sms", "login", hash)
+
+  let wrong_hash = security.hash_otp(phone, "login", "000000", secret)
+  assert store.verify_otp(app_store, phone, "login", wrong_hash)
+    == Error("Неверный код подтверждения")
+
+  assert store.verify_otp(app_store, phone, "login", hash) == Ok(Nil)
+  assert store.verify_otp(app_store, phone, "login", hash)
+    == Error("Код истёк или не найден. Запросите новый код")
+
+  let assert Ok(Some(#(drv_user, org))) =
+    store.find_or_provision_by_phone(app_store, phone)
+  assert drv_user.user_role == "driver"
+  assert org.id == "org-demo-carrier"
+
+  let rt1 = security.generate_refresh_token()
+  let h1 = security.sha256_hex(rt1)
+  let assert Ok(sid) =
+    store.create_session(app_store, drv_user.id, h1, "Driver Phone")
+  assert store.is_session_active(app_store, sid) == True
+
+  let rt2 = security.generate_refresh_token()
+  let h2 = security.sha256_hex(rt2)
+  let assert Ok(#(rotated_sid, _, _)) = store.rotate_session(app_store, h1, h2)
+  assert rotated_sid == sid
+
+  assert store.rotate_session(app_store, h1, security.sha256_hex("x"))
+    == Error("Сессия отозвана или refresh-токен недействителен")
+
+  assert store.revoke_session(app_store, drv_user.id, sid) == Ok(Nil)
+  assert store.is_session_active(app_store, sid) == False
 }
 
 pub fn ps_cloud_s3_upload_and_retention_test() {
@@ -290,6 +339,17 @@ pub fn all_golden_fixtures_contract_roundtrip_test() {
     |> json.to_string
     |> json.parse(exchange.calendar_entry_decoder())
   assert reparsed_cal == cal
+
+  let assert Ok(raw_ses) =
+    simplifile.read("../contracts/fixtures/user_session_sample.json")
+  let assert Ok(ses) =
+    json.parse(raw_ses, organization.user_session_info_decoder())
+  let assert Ok(reparsed_ses) =
+    ses
+    |> organization.user_session_info_encoder
+    |> json.to_string
+    |> json.parse(organization.user_session_info_decoder())
+  assert reparsed_ses == ses
 }
 
 pub fn matching_and_backhaul_ranking_test() {
@@ -447,7 +507,29 @@ pub fn live_postgresql_18_postgis_integration_test() {
       assert best.distance_to_origin_km == 0.0
       assert best.match_score == 100
 
+      // Test live PostgreSQL 18 OTP challenge + revocable user_sessions rotation & revocation
+      let otp_hash = security.hash_otp(unique_phone, "login", "654321", "s")
+      let assert Ok(_) =
+        store.create_otp(app_store, unique_phone, "sms", "login", otp_hash)
+      assert store.verify_otp(app_store, unique_phone, "login", otp_hash)
+        == Ok(Nil)
+
+      let rt_a = security.sha256_hex("rt_a_" <> unique_phone)
+      let rt_b = security.sha256_hex("rt_b_" <> unique_phone)
+      let assert Ok(pg_sid) =
+        store.create_session(app_store, user.id, rt_a, "PG18 Test Device")
+      assert store.is_session_active(app_store, pg_sid) == True
+      let assert Ok(#(rot_id, _, _)) =
+        store.rotate_session(app_store, rt_a, rt_b)
+      assert rot_id == pg_sid
+      assert store.revoke_session(app_store, user.id, pg_sid) == Ok(Nil)
+      assert store.is_session_active(app_store, pg_sid) == False
+
       // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM otp_challenges WHERE target = $1")
+        |> pog.parameter(pog.text(unique_phone))
+        |> pog.execute(conn)
       let _ =
         pog.query("DELETE FROM cargos WHERE shipper_org_id = $1::uuid")
         |> pog.parameter(pog.text(org.id))

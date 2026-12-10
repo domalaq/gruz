@@ -1,5 +1,7 @@
 {
   "token": "demo-signed-token.sig",
+  "refresh_token": "grz_rt_demo_rotating_refresh_token_12345",
+  "session_id": "019b04e8-7c10-7000-8000-000000000501",
   "user": {
     "id": "usr-demo-carrier",
     "organization_id": "org-demo-carrier",

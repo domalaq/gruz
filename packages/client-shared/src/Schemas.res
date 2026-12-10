@@ -71,9 +71,32 @@ let userProfileSchema: S.t<Domain.userProfile> = S.object((s): Domain.userProfil
 
 let authSessionSchema: S.t<Domain.authSession> = S.object((s): Domain.authSession => {
   token: s.field("token", S.string),
+  refresh_token: s.field("refresh_token", S.string),
+  session_id: s.field("session_id", S.string),
   user: s.field("user", userProfileSchema),
   organization: s.field("organization", organizationSchema),
 })
+
+let userSessionInfoSchema: S.t<Domain.userSessionInfo> = S.object((s): Domain.userSessionInfo => {
+  id: s.field("id", S.string),
+  device_label: s.field("device_label", S.string),
+  created_at: s.field("created_at", S.string),
+  last_used_at: s.field("last_used_at", S.string),
+  revoked: s.field("revoked", S.bool),
+})
+
+let userSessionListSchema = S.object(s => s.field("items", S.array(userSessionInfoSchema)))
+
+let otpRequestReceiptSchema: S.t<Domain.otpRequestReceipt> = S.object(
+  (s): Domain.otpRequestReceipt => {
+    challenge_id: s.field("challenge_id", S.string),
+    target: s.field("target", S.string),
+    channel: s.field("channel", S.string),
+    provider: s.field("provider", S.string),
+    expires_in_seconds: s.field("expires_in_seconds", S.int),
+    dev_code: s.field("dev_code", S.null(S.string)),
+  },
+)
 
 let vehicleSchema: S.t<Domain.vehicle> = S.object((s): Domain.vehicle => {
   id: s.field("id", S.string),
@@ -198,6 +221,15 @@ let matchedCargoListSchema = S.object(s => s.field("items", S.array(matchedCargo
 
 let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
   S.parseJsonStringOrThrow(rawJson, authSessionSchema)
+
+let parseUserSessionJson = (rawJson: string): Domain.userSessionInfo =>
+  S.parseJsonStringOrThrow(rawJson, userSessionInfoSchema)
+
+let parseUserSessionListJson = (rawJson: string): array<Domain.userSessionInfo> =>
+  S.parseJsonStringOrThrow(rawJson, userSessionListSchema)
+
+let parseOtpReceiptJson = (rawJson: string): Domain.otpRequestReceipt =>
+  S.parseJsonStringOrThrow(rawJson, otpRequestReceiptSchema)
 
 let parseOrganizationJson = (rawJson: string): Domain.organization =>
   S.parseJsonStringOrThrow(rawJson, organizationSchema)

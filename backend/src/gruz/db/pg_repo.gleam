@@ -2,7 +2,7 @@
 
 import gleam/dynamic/decode
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gruz/auth/security
@@ -13,7 +13,7 @@ import gruz/domain/exchange.{
 import gruz/domain/fleet.{type Driver, type Vehicle, Driver, Vehicle}
 import gruz/domain/organization.{
   type LegalForm, type Organization, type OrganizationRole, type UserProfile,
-  Organization, UserProfile,
+  type UserSessionInfo, Organization, UserProfile, UserSessionInfo,
 }
 import gruz/domain/settlement
 import gruz/domain/shipment.{type CargoSummary, CargoSummary}
@@ -138,7 +138,7 @@ pub fn authenticate_user(
     use phone <- decode.field(3, decode.string)
     use email <- decode.field(4, decode.optional(decode.string))
     use user_role <- decode.field(5, decode.string)
-    use pw_hash <- decode.field(6, decode.string)
+    use pw_hash <- decode.field(6, decode.optional(decode.string))
     use org_id <- decode.field(7, decode.string)
     use lf_s <- decode.field(8, decode.string)
     use bin_iin <- decode.field(9, decode.string)
@@ -183,12 +183,316 @@ pub fn authenticate_user(
     |> pog.returning(decoder)
     |> pog.execute(conn)
   {
-    Ok(pog.Returned(_, [#(user, org, pw_hash), ..])) ->
+    Ok(pog.Returned(_, [#(user, org, option.Some(pw_hash)), ..])) ->
       case security.verify_password(password, pw_hash) {
         True -> Ok(#(user, org))
         False -> Error("Неверный телефон/email или пароль")
       }
+    Ok(pog.Returned(_, [#(_, _, option.None), ..])) ->
+      Error("Для этого аккаунта настроен вход по SMS-коду (OTP)")
     Ok(_) -> Error("Неверный телефон/email или пароль")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn create_otp_challenge(
+  conn: pog.Connection,
+  target: String,
+  channel: String,
+  purpose: String,
+  code_hash: String,
+) -> Result(String, String) {
+  let sql =
+    "INSERT INTO otp_challenges (target, channel, purpose, code_hash, expires_at)
+     VALUES ($1, $2, $3, $4, now() + interval '5 minutes')
+     RETURNING id::text"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(target))
+    |> pog.parameter(pog.text(channel))
+    |> pog.parameter(pog.text(purpose))
+    |> pog.parameter(pog.text(code_hash))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [id, ..])) -> Ok(id)
+    Ok(_) -> Error("Не удалось создать OTP-код")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn verify_and_consume_otp(
+  conn: pog.Connection,
+  target: String,
+  purpose: String,
+  code_hash: String,
+) -> Result(Nil, String) {
+  let find_sql =
+    "SELECT id::text, code_hash, attempts, max_attempts
+     FROM otp_challenges
+     WHERE target = $1 AND purpose = $2
+       AND consumed_at IS NULL
+       AND expires_at > now()
+     ORDER BY created_at DESC
+     LIMIT 1"
+
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use stored_hash <- decode.field(1, decode.string)
+    use attempts <- decode.field(2, decode.int)
+    use max_attempts <- decode.field(3, decode.int)
+    decode.success(#(id, stored_hash, attempts, max_attempts))
+  }
+
+  case
+    pog.query(find_sql)
+    |> pog.parameter(pog.text(target))
+    |> pog.parameter(pog.text(purpose))
+    |> pog.returning(decoder)
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [#(id, stored_hash, attempts, max_attempts), ..])) -> {
+      case attempts >= max_attempts {
+        True -> Error("Превышено число попыток. Запросите новый код")
+        False ->
+          case stored_hash == code_hash {
+            True -> {
+              let _ =
+                pog.query(
+                  "UPDATE otp_challenges SET consumed_at = now() WHERE id = $1::uuid",
+                )
+                |> pog.parameter(pog.text(id))
+                |> pog.execute(conn)
+              Ok(Nil)
+            }
+            False -> {
+              let _ =
+                pog.query(
+                  "UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = $1::uuid",
+                )
+                |> pog.parameter(pog.text(id))
+                |> pog.execute(conn)
+              Error("Неверный код подтверждения")
+            }
+          }
+      }
+    }
+    Ok(_) -> Error("Код истёк или не найден. Запросите новый код")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+/// Finds an existing user by phone (marking phone verified), OR automatically
+/// provisions a passwordless driver account if the phone matches an invited driver.
+pub fn find_or_provision_user_by_phone(
+  conn: pog.Connection,
+  phone: String,
+) -> Result(Option(#(UserProfile, Organization)), String) {
+  let sql =
+    "UPDATE users
+     SET phone_verified_at = coalesce(phone_verified_at, now())
+     WHERE phone = $1
+     RETURNING id::text"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(phone))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [uid, ..])) ->
+      case get_session_by_user_id(conn, uid) {
+        Ok(pair) -> Ok(Some(pair))
+        Error(Nil) -> Ok(None)
+      }
+    Ok(_) -> {
+      // Check if this phone belongs to a driver registered by a carrier
+      let drv_sql =
+        "SELECT id::text, organization_id::text, full_name
+         FROM drivers
+         WHERE phone = $1
+         LIMIT 1"
+      let drv_dec = {
+        use did <- decode.field(0, decode.string)
+        use oid <- decode.field(1, decode.string)
+        use full_name <- decode.field(2, decode.string)
+        decode.success(#(did, oid, full_name))
+      }
+      case
+        pog.query(drv_sql)
+        |> pog.parameter(pog.text(phone))
+        |> pog.returning(drv_dec)
+        |> pog.execute(conn)
+      {
+        Ok(pog.Returned(_, [#(did, oid, full_name), ..])) -> {
+          let create_u =
+            "INSERT INTO users (organization_id, full_name, phone, phone_verified_at, user_role)
+             VALUES ($1::uuid, $2, $3, now(), 'driver')
+             RETURNING id::text"
+          case
+            pog.query(create_u)
+            |> pog.parameter(pog.text(oid))
+            |> pog.parameter(pog.text(full_name))
+            |> pog.parameter(pog.text(phone))
+            |> pog.returning(decode.at([0], decode.string))
+            |> pog.execute(conn)
+          {
+            Ok(pog.Returned(_, [new_uid, ..])) -> {
+              let _ =
+                pog.query(
+                  "UPDATE drivers SET user_id = $1::uuid WHERE id = $2::uuid",
+                )
+                |> pog.parameter(pog.text(new_uid))
+                |> pog.parameter(pog.text(did))
+                |> pog.execute(conn)
+              case get_session_by_user_id(conn, new_uid) {
+                Ok(pair) -> Ok(Some(pair))
+                Error(Nil) -> Ok(None)
+              }
+            }
+            _ -> Ok(None)
+          }
+        }
+        _ -> Ok(None)
+      }
+    }
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn create_user_session(
+  conn: pog.Connection,
+  user_id: String,
+  refresh_token_hash: String,
+  device_label: String,
+) -> Result(String, String) {
+  let sql =
+    "INSERT INTO user_sessions (user_id, refresh_token_hash, device_label, expires_at)
+     VALUES ($1::uuid, $2, $3, now() + interval '30 days')
+     RETURNING id::text"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(user_id))
+    |> pog.parameter(pog.text(refresh_token_hash))
+    |> pog.parameter(pog.text(device_label))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [sid, ..])) -> Ok(sid)
+    Ok(_) -> Error("Не удалось создать сессию")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn is_session_active(conn: pog.Connection, session_id: String) -> Bool {
+  let sql =
+    "SELECT 1 FROM user_sessions
+     WHERE id = $1::uuid AND revoked_at IS NULL AND expires_at > now()
+     LIMIT 1"
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(session_id))
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [1, ..])) -> True
+    _ -> False
+  }
+}
+
+pub fn rotate_refresh_session(
+  conn: pog.Connection,
+  old_hash: String,
+  new_hash: String,
+) -> Result(#(String, UserProfile, Organization), String) {
+  let sql =
+    "UPDATE user_sessions
+     SET refresh_token_hash = $2, last_used_at = now()
+     WHERE refresh_token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+     RETURNING id::text, user_id::text"
+
+  let dec = {
+    use sid <- decode.field(0, decode.string)
+    use uid <- decode.field(1, decode.string)
+    decode.success(#(sid, uid))
+  }
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(old_hash))
+    |> pog.parameter(pog.text(new_hash))
+    |> pog.returning(dec)
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [#(sid, uid), ..])) ->
+      case get_session_by_user_id(conn, uid) {
+        Ok(#(user, org)) -> Ok(#(sid, user, org))
+        Error(Nil) -> Error("Пользователь сессии не найден")
+      }
+    Ok(_) -> Error("Сессия отозвана или refresh-токен недействителен")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn list_user_sessions(
+  conn: pog.Connection,
+  user_id: String,
+) -> List(UserSessionInfo) {
+  let sql =
+    "SELECT id::text, device_label, created_at::text, last_used_at::text, (revoked_at IS NOT NULL)
+     FROM user_sessions
+     WHERE user_id = $1::uuid
+     ORDER BY created_at DESC
+     LIMIT 20"
+
+  let dec = {
+    use id <- decode.field(0, decode.string)
+    use device_label <- decode.field(1, decode.string)
+    use created_at <- decode.field(2, decode.string)
+    use last_used_at <- decode.field(3, decode.string)
+    use revoked <- decode.field(4, decode.bool)
+    decode.success(UserSessionInfo(
+      id:,
+      device_label:,
+      created_at:,
+      last_used_at:,
+      revoked:,
+    ))
+  }
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(user_id))
+    |> pog.returning(dec)
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, rows)) -> rows
+    Error(_) -> []
+  }
+}
+
+pub fn revoke_user_session(
+  conn: pog.Connection,
+  user_id: String,
+  session_id: String,
+) -> Result(Nil, String) {
+  let sql =
+    "UPDATE user_sessions
+     SET revoked_at = now()
+     WHERE id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL
+     RETURNING id::text"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(session_id))
+    |> pog.parameter(pog.text(user_id))
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [_, ..])) -> Ok(Nil)
+    Ok(_) -> Error("Активная сессия не найдена")
     Error(err) -> Error(format_pg_error(err))
   }
 }

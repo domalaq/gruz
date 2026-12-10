@@ -63,3 +63,9 @@ test("calendar_entry_sample.json conforms to Sury schema", () => {
   assert.equal(cal.status, "free");
   assert.equal(cal.vehicle_id, "veh-demo-1");
 });
+
+test("user_session_sample.json conforms to Sury schema", () => {
+  const ses = Schemas.parseUserSessionJson(readFixture("user_session_sample.json"));
+  assert.equal(ses.device_label, "iPhone 15 • Driver App");
+  assert.equal(ses.revoked, false);
+});

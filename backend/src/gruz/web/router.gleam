@@ -8,6 +8,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gruz/adapters/otp_sender
 import gruz/adapters/ps_s3
 import gruz/auth/security.{type TokenClaims, TokenClaims}
 import gruz/config.{type AppConfig}
@@ -35,7 +36,17 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
     http.Options, _ -> wisp.no_content()
     http.Get, ["health"] -> health_handler()
 
-    // Auth & Organizations (Sprint 1)
+    // Auth, OTP & Revocable Sessions (Spec Section 3.1 & 25.1)
+    http.Post, ["api", "v1", "auth", "otp", "request"] ->
+      otp_request_handler(req, ctx)
+    http.Post, ["api", "v1", "auth", "otp", "verify"] ->
+      otp_verify_handler(req, ctx)
+    http.Post, ["api", "v1", "auth", "refresh"] -> refresh_handler(req, ctx)
+    http.Get, ["api", "v1", "auth", "sessions"] ->
+      list_sessions_handler(req, ctx)
+    http.Post, ["api", "v1", "auth", "sessions", session_id, "revoke"] ->
+      revoke_session_handler(req, ctx, session_id)
+    http.Post, ["api", "v1", "auth", "logout"] -> logout_handler(req, ctx)
     http.Post, ["api", "v1", "auth", "register"] -> register_handler(req, ctx)
     http.Post, ["api", "v1", "auth", "login"] -> login_handler(req, ctx)
     http.Get, ["api", "v1", "auth", "me"] -> me_handler(req, ctx)
@@ -48,6 +59,8 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
     http.Get, ["api", "v1", "fleet", "drivers"] ->
       list_drivers_handler(req, ctx)
     http.Post, ["api", "v1", "fleet", "drivers"] -> add_driver_handler(req, ctx)
+    http.Post, ["api", "v1", "fleet", "drivers", driver_id, "invite"] ->
+      invite_driver_handler(req, ctx, driver_id)
     http.Get, ["api", "v1", "fleet", "calendar"] ->
       list_calendar_handler(req, ctx)
     http.Post, ["api", "v1", "fleet", "calendar"] ->
@@ -109,10 +122,278 @@ fn require_auth(
   case auth_header {
     Ok(#(_, "Bearer " <> token)) ->
       case security.verify_token(token, ctx.config.secret_key_base) {
-        Ok(claims) -> next(claims)
+        Ok(claims) ->
+          case store.is_session_active(ctx.store, claims.session_id) {
+            True -> next(claims)
+            False ->
+              error_json(401, "Сессия отозвана или истекла. Войдите снова")
+          }
         Error(Nil) -> error_json(401, "Недействительный токен авторизации")
       }
     _ -> error_json(401, "Требуется авторизация (Bearer token)")
+  }
+}
+
+fn issue_session_response(
+  ctx: Context,
+  user: organization.UserProfile,
+  org: organization.Organization,
+  device_label: String,
+  status: Int,
+) -> Response {
+  let refresh_token = security.generate_refresh_token()
+  let refresh_hash = security.sha256_hex(refresh_token)
+  case store.create_session(ctx.store, user.id, refresh_hash, device_label) {
+    Error(msg) -> error_json(500, msg)
+    Ok(session_id) -> {
+      let token =
+        security.sign_token(
+          TokenClaims(
+            user_id: user.id,
+            org_id: org.id,
+            user_role: user.user_role,
+            session_id:,
+          ),
+          ctx.config.secret_key_base,
+        )
+      AuthSession(token:, refresh_token:, session_id:, user:, organization: org)
+      |> organization.auth_session_encoder
+      |> json.to_string
+      |> wisp.json_response(status)
+    }
+  }
+}
+
+fn otp_request_handler(req: Request, ctx: Context) -> Response {
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use target <- decode.field("target", decode.string)
+    use channel <- decode.optional_field("channel", "sms", decode.string)
+    use purpose <- decode.optional_field("purpose", "login", decode.string)
+    decode.success(#(target, channel, purpose))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите номер телефона или email")
+    Ok(#(raw_target, channel, purpose)) -> {
+      let normalized = case channel {
+        "email" -> Ok(string.lowercase(string.trim(raw_target)))
+        _ -> security.normalize_kz_phone(raw_target)
+      }
+      case normalized {
+        Error(msg) -> error_json(422, msg)
+        Ok(target) -> {
+          let code = security.generate_otp_code()
+          let code_hash =
+            security.hash_otp(target, purpose, code, ctx.config.secret_key_base)
+          case
+            store.create_otp(ctx.store, target, channel, purpose, code_hash)
+          {
+            Error(msg) -> error_json(500, msg)
+            Ok(challenge_id) ->
+              case
+                otp_sender.send_otp(
+                  ctx.config.otp_provider,
+                  ctx.config.app_env,
+                  channel,
+                  target,
+                  purpose,
+                  code,
+                )
+              {
+                Error(msg) -> error_json(502, msg)
+                Ok(receipt) ->
+                  json.object([
+                    #("challenge_id", json.string(challenge_id)),
+                    #("target", json.string(receipt.target)),
+                    #("channel", json.string(receipt.channel)),
+                    #("provider", json.string(receipt.provider)),
+                    #("expires_in_seconds", json.int(300)),
+                    #("dev_code", json.nullable(receipt.dev_code, json.string)),
+                  ])
+                  |> json.to_string
+                  |> wisp.json_response(200)
+              }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn otp_verify_handler(req: Request, ctx: Context) -> Response {
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use target <- decode.field("target", decode.string)
+    use code <- decode.field("code", decode.string)
+    use purpose <- decode.optional_field("purpose", "login", decode.string)
+    use device_label <- decode.optional_field(
+      "device_label",
+      "Web Browser",
+      decode.string,
+    )
+    decode.success(#(target, code, purpose, device_label))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите номер телефона и 6-значный код")
+    Ok(#(raw_target, raw_code, purpose, device_label)) -> {
+      let clean_code = string.trim(raw_code)
+      case security.normalize_kz_phone(raw_target) {
+        Error(msg) -> error_json(422, msg)
+        Ok(phone) -> {
+          let code_hash =
+            security.hash_otp(
+              phone,
+              purpose,
+              clean_code,
+              ctx.config.secret_key_base,
+            )
+          case store.verify_otp(ctx.store, phone, purpose, code_hash) {
+            Error(msg) -> error_json(401, msg)
+            Ok(Nil) ->
+              case store.find_or_provision_by_phone(ctx.store, phone) {
+                Error(msg) -> error_json(500, msg)
+                Ok(Some(#(user, org))) ->
+                  issue_session_response(ctx, user, org, device_label, 200)
+                Ok(None) ->
+                  json.object([
+                    #("verified", json.bool(True)),
+                    #("needs_registration", json.bool(True)),
+                    #("phone", json.string(phone)),
+                  ])
+                  |> json.to_string
+                  |> wisp.json_response(200)
+              }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn refresh_handler(req: Request, ctx: Context) -> Response {
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use refresh_token <- decode.field("refresh_token", decode.string)
+    decode.success(refresh_token)
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите refresh_token")
+    Ok(old_token) -> {
+      let old_hash = security.sha256_hex(old_token)
+      let new_refresh = security.generate_refresh_token()
+      let new_hash = security.sha256_hex(new_refresh)
+      case store.rotate_session(ctx.store, old_hash, new_hash) {
+        Error(msg) -> error_json(401, msg)
+        Ok(#(session_id, user, org)) -> {
+          let token =
+            security.sign_token(
+              TokenClaims(
+                user_id: user.id,
+                org_id: org.id,
+                user_role: user.user_role,
+                session_id:,
+              ),
+              ctx.config.secret_key_base,
+            )
+          AuthSession(
+            token:,
+            refresh_token: new_refresh,
+            session_id:,
+            user:,
+            organization: org,
+          )
+          |> organization.auth_session_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+        }
+      }
+    }
+  }
+}
+
+fn list_sessions_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_sessions(ctx.store, claims.user_id)
+  json.object([
+    #("current_session_id", json.string(claims.session_id)),
+    #("items", json.array(items, organization.user_session_info_encoder)),
+  ])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn revoke_session_handler(
+  req: Request,
+  ctx: Context,
+  session_id: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  case store.revoke_session(ctx.store, claims.user_id, session_id) {
+    Error(msg) -> error_json(404, msg)
+    Ok(Nil) ->
+      json.object([
+        #("revoked", json.bool(True)),
+        #("session_id", json.string(session_id)),
+      ])
+      |> json.to_string
+      |> wisp.json_response(200)
+  }
+}
+
+fn logout_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let _ = store.revoke_session(ctx.store, claims.user_id, claims.session_id)
+  json.object([#("logged_out", json.bool(True))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn invite_driver_handler(
+  req: Request,
+  ctx: Context,
+  driver_id: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  let drivers = store.list_drivers(ctx.store, claims.org_id)
+  case list.find(drivers, fn(d) { d.id == driver_id }) {
+    Error(Nil) -> error_json(404, "Водитель не найден в вашем автопарке")
+    Ok(driver) -> {
+      let phone =
+        result.unwrap(security.normalize_kz_phone(driver.phone), driver.phone)
+      let code = security.generate_otp_code()
+      let code_hash =
+        security.hash_otp(phone, "login", code, ctx.config.secret_key_base)
+      case store.create_otp(ctx.store, phone, "sms", "login", code_hash) {
+        Error(msg) -> error_json(500, msg)
+        Ok(challenge_id) ->
+          case
+            otp_sender.send_otp(
+              ctx.config.otp_provider,
+              ctx.config.app_env,
+              "sms",
+              phone,
+              "driver_invite",
+              code,
+            )
+          {
+            Error(msg) -> error_json(502, msg)
+            Ok(receipt) ->
+              json.object([
+                #("invited", json.bool(True)),
+                #("driver_id", json.string(driver.id)),
+                #("driver_name", json.string(driver.full_name)),
+                #("phone", json.string(phone)),
+                #("challenge_id", json.string(challenge_id)),
+                #("dev_code", json.nullable(receipt.dev_code, json.string)),
+              ])
+              |> json.to_string
+              |> wisp.json_response(200)
+          }
+      }
+    }
   }
 }
 
@@ -175,24 +456,23 @@ fn register_handler(req: Request, ctx: Context) -> Response {
             True ->
               error_json(422, "Пароль должен содержать не менее 8 символов")
             False -> {
-              let clean_input = RegisterInput(..input, bin_iin: valid_bin)
+              let clean_phone =
+                result.unwrap(
+                  security.normalize_kz_phone(input.phone),
+                  input.phone,
+                )
+              let clean_input =
+                RegisterInput(..input, bin_iin: valid_bin, phone: clean_phone)
               case store.register(ctx.store, clean_input) {
                 Error(msg) -> error_json(409, msg)
-                Ok(#(user, org)) -> {
-                  let token =
-                    security.sign_token(
-                      TokenClaims(
-                        user_id: user.id,
-                        org_id: org.id,
-                        user_role: user.user_role,
-                      ),
-                      ctx.config.secret_key_base,
-                    )
-                  AuthSession(token:, user:, organization: org)
-                  |> organization.auth_session_encoder
-                  |> json.to_string
-                  |> wisp.json_response(201)
-                }
+                Ok(#(user, org)) ->
+                  issue_session_response(
+                    ctx,
+                    user,
+                    org,
+                    "Web Registration",
+                    201,
+                  )
               }
             }
           }
@@ -213,23 +493,12 @@ fn login_handler(req: Request, ctx: Context) -> Response {
   case json.parse(body, decoder) {
     Error(_) -> error_json(400, "Укажите телефон/email и пароль")
     Ok(#(identifier, password)) -> {
-      case store.authenticate(ctx.store, identifier, password) {
+      let normalized_id =
+        result.unwrap(security.normalize_kz_phone(identifier), identifier)
+      case store.authenticate(ctx.store, normalized_id, password) {
         Error(msg) -> error_json(401, msg)
-        Ok(#(user, org)) -> {
-          let token =
-            security.sign_token(
-              TokenClaims(
-                user_id: user.id,
-                org_id: org.id,
-                user_role: user.user_role,
-              ),
-              ctx.config.secret_key_base,
-            )
-          AuthSession(token:, user:, organization: org)
-          |> organization.auth_session_encoder
-          |> json.to_string
-          |> wisp.json_response(200)
-        }
+        Ok(#(user, org)) ->
+          issue_session_response(ctx, user, org, "Web Password Login", 200)
       }
     }
   }

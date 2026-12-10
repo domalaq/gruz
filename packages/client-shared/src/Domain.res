@@ -72,8 +72,27 @@ type userProfile = {
 
 type authSession = {
   token: string,
+  refresh_token: string,
+  session_id: string,
   user: userProfile,
   organization: organization,
+}
+
+type userSessionInfo = {
+  id: string,
+  device_label: string,
+  created_at: string,
+  last_used_at: string,
+  revoked: bool,
+}
+
+type otpRequestReceipt = {
+  challenge_id: string,
+  target: string,
+  channel: string,
+  provider: string,
+  expires_in_seconds: int,
+  dev_code: option<string>,
 }
 
 type vehicle = {
