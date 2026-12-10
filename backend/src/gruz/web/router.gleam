@@ -23,6 +23,7 @@ import gruz/domain/organization.{AuthSession}
 import gruz/domain/settlement
 import gruz/domain/shipment.{ShipmentSummary}
 import gruz/domain/verification
+import gruz/web/seo
 import gruz/web/ws_hub.{type WsHub}
 import wisp.{type Request, type Response}
 
@@ -37,6 +38,9 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
   let response = case req.method, wisp.path_segments(req) {
     http.Options, _ -> wisp.no_content()
     http.Get, ["health"] -> health_handler()
+    http.Get, ["health", "ready"] -> ready_handler(ctx)
+    http.Get, ["sitemap.xml"] -> sitemap_handler(ctx)
+    http.Get, ["robots.txt"] -> robots_handler(ctx)
 
     // Auth, OTP & Revocable Sessions (Spec Section 3.1 & 25.1)
     http.Post, ["api", "v1", "auth", "otp", "request"] ->
@@ -96,6 +100,8 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
     http.Get, ["api", "v1", "shipments", code] -> get_shipment_handler(code)
     http.Post, ["api", "v1", "shipments", code, "stage"] ->
       advance_stage_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "gps"] ->
+      update_gps_handler(req, ctx, code)
     http.Get, ["api", "v1", "shipments", shipment_id, "reviews"] ->
       list_reviews_handler(req, ctx, shipment_id)
     http.Post, ["api", "v1", "shipments", shipment_id, "reviews"] ->
@@ -104,7 +110,8 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
       list_notifications_handler(req, ctx)
 
     // SEO SSR Corridor Pages (Spec 23.4)
-    http.Get, ["routes", corridor] -> seo_corridor_page(corridor)
+    http.Get, ["routes"] -> seo_corridor_page("kz", ctx)
+    http.Get, ["routes", corridor] -> seo_corridor_page(corridor, ctx)
 
     _, _ -> wisp.not_found()
   }
@@ -418,10 +425,39 @@ fn health_handler() -> Response {
   json.object([
     #("status", json.string("ok")),
     #("service", json.string("gruz-backend")),
-    #("version", json.string("0.3.0")),
+    #("version", json.string("1.0.0-mvp")),
   ])
   |> json.to_string
   |> wisp.json_response(200)
+}
+
+fn ready_handler(ctx: Context) -> Response {
+  let #(backend_mode, db_ok) = store.health_check(ctx.store)
+  let status_code = case db_ok {
+    True -> 200
+    False -> 503
+  }
+  json.object([
+    #("ready", json.bool(db_ok)),
+    #("storage_mode", json.string(backend_mode)),
+    #("service", json.string("gruz-backend")),
+  ])
+  |> json.to_string
+  |> wisp.json_response(status_code)
+}
+
+fn sitemap_handler(ctx: Context) -> Response {
+  let base = ctx.config.cors_origin
+  wisp.response(200)
+  |> wisp.set_header("content-type", "application/xml; charset=utf-8")
+  |> wisp.string_body(seo.render_sitemap(base))
+}
+
+fn robots_handler(ctx: Context) -> Response {
+  let base = ctx.config.cors_origin
+  wisp.response(200)
+  |> wisp.set_header("content-type", "text/plain; charset=utf-8")
+  |> wisp.string_body(seo.render_robots(base))
 }
 
 fn register_handler(req: Request, ctx: Context) -> Response {
@@ -1273,24 +1309,30 @@ fn get_shipment_handler(code: String) -> Response {
   |> wisp.json_response(200)
 }
 
-fn seo_corridor_page(corridor: String) -> Response {
-  let title = case corridor {
-    "kz-ru" -> "Грузоперевозки Казахстан — Россия"
-    "kz-cn" -> "Грузоперевозки Казахстан — Китай (Хоргос / Достык)"
-    "kz-uz" -> "Грузоперевозки Казахстан — Узбекистан"
-    _ -> "Грузоперевозки по Казахстану и международные маршруты"
+fn update_gps_handler(req: Request, ctx: Context, code: String) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use enabled <- decode.field("enabled", decode.bool)
+    decode.success(enabled)
   }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите enabled: true | false")
+    Ok(enabled) ->
+      case store.update_shipment_gps(ctx.store, code, enabled) {
+        Error(msg) -> error_json(404, msg)
+        Ok(updated) ->
+          updated
+          |> shipment.shipment_summary_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+  }
+}
 
-  let html =
-    "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
-    <> "<title>"
-    <> title
-    <> " | ГРУЗ.КОМ</title></head><body>"
-    <> "<h1>"
-    <> title
-    <> "</h1>"
-    <> "<p>ГРУЗ.КОМ — Вся логистика в одном месте. Проверенные перевозчики, SAFE-расчёты и электронный документооборот.</p>"
-    <> "</body></html>"
-
-  wisp.html_response(html, 200)
+fn seo_corridor_page(corridor: String, ctx: Context) -> Response {
+  let cargos = store.list_cargos(ctx.store)
+  let trucks = store.list_trucks(ctx.store)
+  seo.render_corridor_page(corridor, ctx.config.cors_origin, cargos, trucks)
+  |> wisp.html_response(200)
 }

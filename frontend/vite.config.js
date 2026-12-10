@@ -8,6 +8,9 @@ export default defineConfig({
     proxy: {
       "/api": "http://localhost:4000",
       "/health": "http://localhost:4000",
+      "/routes": "http://localhost:4000",
+      "/sitemap.xml": "http://localhost:4000",
+      "/robots.txt": "http://localhost:4000",
       "/ws": {
         target: "ws://localhost:4000",
         ws: true

@@ -1469,6 +1469,47 @@ pub fn create_shipment_review(
   }
 }
 
+pub fn update_shipment_gps(
+  conn: pog.Connection,
+  code: String,
+  enabled: Bool,
+) -> Result(ShipmentSummary, String) {
+  let sql =
+    "UPDATE shipments s
+     SET gps_sharing_enabled = $2,
+         last_gps_at = CASE WHEN $2 THEN now() ELSE last_gps_at END,
+         updated_at = now()
+     WHERE s.code = $1
+     RETURNING s.id::text, s.code,
+               coalesce((SELECT origin_city FROM cargos WHERE id = s.cargo_id), 'Алматы'),
+               coalesce((SELECT destination_city FROM cargos WHERE id = s.cargo_id), 'Астана'),
+               s.stage, s.payment_model, s.agreed_price_kzt::int8,
+               s.platform_fee_kzt::int8, s.carrier_payout_kzt::int8, s.gps_sharing_enabled"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(code))
+    |> pog.parameter(pog.bool(enabled))
+    |> pog.returning(shipment_row_decoder())
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [updated, ..])) -> Ok(updated)
+    Ok(_) -> Error("Рейс не найден")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn ping(conn: pog.Connection) -> Bool {
+  case
+    pog.query("SELECT 1")
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [1, ..])) -> True
+    _ -> False
+  }
+}
+
 pub fn list_reviews_for_shipment(
   conn: pog.Connection,
   shipment_id: String,

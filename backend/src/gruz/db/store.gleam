@@ -198,6 +198,12 @@ pub type Message {
     reply: Subject(Result(ShipmentReview, String)),
   )
   ListReviews(shipment_id: String, reply: Subject(List(ShipmentReview)))
+  UpdateShipmentGps(
+    code: String,
+    enabled: Bool,
+    reply: Subject(Result(ShipmentSummary, String)),
+  )
+  HealthCheck(reply: Subject(#(String, Bool)))
 }
 
 pub type Store =
@@ -431,6 +437,20 @@ pub fn create_review(
 
 pub fn list_reviews(store: Store, shipment_id: String) -> List(ShipmentReview) {
   process.call(store, 5000, fn(reply) { ListReviews(shipment_id:, reply:) })
+}
+
+pub fn update_shipment_gps(
+  store: Store,
+  code: String,
+  enabled: Bool,
+) -> Result(ShipmentSummary, String) {
+  process.call(store, 5000, fn(reply) {
+    UpdateShipmentGps(code:, enabled:, reply:)
+  })
+}
+
+pub fn health_check(store: Store) -> #(String, Bool) {
+  process.call(store, 2000, fn(reply) { HealthCheck(reply:) })
 }
 
 fn handle_message(
@@ -1437,6 +1457,47 @@ fn handle_message(
           let items =
             list.filter(state.reviews, fn(r) { r.shipment_id == shipment_id })
           process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    UpdateShipmentGps(code, enabled, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.update_shipment_gps(conn, code, enabled))
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let updated =
+                ShipmentSummary(..meta.summary, gps_sharing_enabled: enabled)
+              let next_list =
+                list.map(state.shipments, fn(m) {
+                  case m.summary.code == code {
+                    True -> MemShipmentMeta(..m, summary: updated)
+                    False -> m
+                  }
+                })
+              process.send(reply, Ok(updated))
+              actor.continue(StoreState(..state, shipments: next_list))
+            }
+          }
+        }
+      }
+
+    HealthCheck(reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, #("postgresql", pg_repo.ping(conn)))
+          actor.continue(state)
+        }
+        None -> {
+          process.send(reply, #("memory_otp", True))
           actor.continue(state)
         }
       }

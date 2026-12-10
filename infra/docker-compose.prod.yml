@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgis/postgis:18-3.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gruz_prod}
+      POSTGRES_USER: ${POSTGRES_USER:-gruz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pg_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gruz} -d ${POSTGRES_DB:-gruz_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  gruz-app:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      PORT: 4000
+      BASE_URL: https://gruz.kz
+      CORS_ORIGIN: https://gruz.kz
+      DATABASE_URL: postgres://${POSTGRES_USER:-gruz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gruz_prod}?sslmode=disable
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set 64-byte SECRET_KEY_BASE}
+      S3_ENDPOINT: https://object.pscloud.io
+      S3_ARCHIVE_ENDPOINT: https://archive.pscloud.io
+      S3_REGION: kz-ala-1
+      S3_BUCKET_ACTIVE: ${S3_BUCKET_ACTIVE:-gruz-active-docs}
+      S3_BUCKET_ARCHIVE: ${S3_BUCKET_ARCHIVE:-gruz-legal-archive-5y}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set PS Cloud S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?set PS Cloud S3_SECRET_KEY}
+      SMS_PROVIDER: ${SMS_PROVIDER:-mobizon}
+      MOBIZON_API_KEY: ${MOBIZON_API_KEY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - gruz-app
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_prod_data:
+  caddy_data:
+  caddy_config:

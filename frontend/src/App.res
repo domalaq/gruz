@@ -241,6 +241,41 @@ let make = () => {
     }
   }
 
+  let onToggleGps = async (sh: Domain.shipmentSummary, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let nextEnabled = !sh.gps_sharing_enabled
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ sh.code ++ "/gps",
+      ~token=Some(s.token),
+      ~body=Some({"enabled": nextEnabled}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some(
+        nextEnabled ? "Передача геолокации включена" : "Передача геолокации приостановлена водителем",
+      ))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onAdvanceStage = async (code: string, nextStage: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/stage",
+      ~token=Some(s.token),
+      ~body=Some({"stage": nextStage}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Статус рейса " ++ code ++ " обновлён!"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
   let onPostCargo = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
     JsxEvent.Form.preventDefault(e)
     setErrorMsg(_ => None)
@@ -583,7 +618,7 @@ let make = () => {
       <div>
         <h1> {React.string("ГРУЗ.КОМ")} </h1>
         <p className="muted">
-          {React.string("Sprint 1 • Gleam (BEAM) + ReScript 12 + PostgreSQL + PS Cloud S3")}
+          {React.string("Этап 1 MVP • Gleam (BEAM) + ReScript 12 + PostgreSQL 18 + PS Cloud S3")}
         </p>
       </div>
       {switch session {
@@ -814,6 +849,49 @@ let make = () => {
           </form>
         }}
       </div>
+    | Some(s) if s.user.user_role == "driver" =>
+      // Simplified mobile-first Driver View (Spec Sections 2.3 & 19.3)
+      <div style={{maxWidth: "460px", margin: "0 auto"}}>
+        <div className="card">
+          <div className="row">
+            <strong> {React.string("Режим водителя • " ++ s.user.full_name)} </strong>
+            <span className="badge"> {React.string(s.organization.name)} </span>
+          </div>
+          <p className="muted">
+            {React.string("Упрощённый мобильный экран: активный рейс, статус и управление GPS.")}
+          </p>
+        </div>
+        {shipments
+        ->Array.map((sh: Domain.shipmentSummary) =>
+          <article key={sh.id} className="card">
+            <div className="row">
+              <strong> {React.string(sh.code)} </strong>
+              <span className="badge"> {React.string(Domain.stageLabelRu(sh.stage))} </span>
+            </div>
+            <h2 style={{fontSize: "18px", marginTop: "8px"}}>
+              {React.string(sh.origin_city ++ " → " ++ sh.destination_city)}
+            </h2>
+            <div style={{marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px"}}>
+              <button
+                className={"btn " ++ (sh.gps_sharing_enabled ? "btn-emerald" : "btn-outline")}
+                onClick={_ => {let _ = onToggleGps(sh, s)}}>
+                {React.string(
+                  sh.gps_sharing_enabled
+                    ? "📡 Геолокация ВКЛ (нажмите, чтобы приостановить)"
+                    : "📡 Геолокация ВЫКЛ (нажмите, чтобы включить)",
+                )}
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={_ => {let _ = onAdvanceStage(sh.code, "in_transit", s)}}>
+                {React.string("Отметить: В пути")}
+              </button>
+            </div>
+          </article>
+        )
+        ->React.array}
+      </div>
+
     | Some(s) =>
       <div>
         <div className="tabs">
@@ -1560,5 +1638,32 @@ let make = () => {
         }}
       </div>
     }}
+
+    <footer
+      style={{
+        marginTop: "36px",
+        paddingTop: "16px",
+        borderTop: "1px solid #e2e8f0",
+        fontSize: "12px",
+        color: "#64748b",
+      }}>
+      <div className="row">
+        <span> {React.string("ГРУЗ.КОМ — Вся логистика в одном месте")} </span>
+        <div className="row">
+          <a href="/routes/kz-ru" target="_blank" style={{color: "#2563eb"}}>
+            {React.string("Казахстан — Россия")}
+          </a>
+          <a href="/routes/kz-cn" target="_blank" style={{color: "#2563eb"}}>
+            {React.string("Казахстан — Китай")}
+          </a>
+          <a href="/routes/kz-uz" target="_blank" style={{color: "#2563eb"}}>
+            {React.string("Казахстан — Узбекистан")}
+          </a>
+          <a href="/routes/kz" target="_blank" style={{color: "#2563eb"}}>
+            {React.string("По Казахстану")}
+          </a>
+        </div>
+      </div>
+    </footer>
   </div>
 }

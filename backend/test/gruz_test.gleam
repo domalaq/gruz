@@ -20,6 +20,7 @@ import gruz/domain/settlement
 import gruz/domain/shipment
 import gruz/domain/verification
 import gruz/jobs/expiry_worker
+import gruz/web/seo
 import gruz/web/ws_hub
 import pog
 import simplifile
@@ -461,6 +462,30 @@ pub fn bidding_accept_ws_hub_and_confirmed_review_test() {
       None,
     )
     == Error("Отзыв по этому рейсу уже оставлен")
+}
+
+pub fn seo_corridor_pages_and_driver_gps_test() {
+  let assert Ok(app_store) = store.start(None)
+  let cargos = store.list_cargos(app_store)
+  let trucks = store.list_trucks(app_store)
+
+  let html =
+    seo.render_corridor_page("kz-cn", "https://gruz.kz", cargos, trucks)
+  assert string.contains(html, "CarGoRuqsat")
+  assert string.contains(html, "Казахстан — Китай")
+  assert string.contains(html, "rel=\"canonical\"")
+
+  let sitemap = seo.render_sitemap("https://gruz.kz")
+  assert string.contains(sitemap, "https://gruz.kz/routes/kz-cn")
+  assert string.contains(sitemap, "https://gruz.kz/routes/kz-ru")
+
+  let assert Ok(updated) =
+    store.update_shipment_gps(app_store, "GRZ-2026-0842", False)
+  assert updated.gps_sharing_enabled == False
+
+  let #(mode, ok) = store.health_check(app_store)
+  assert mode == "memory_otp"
+  assert ok == True
 }
 
 pub fn matching_and_backhaul_ranking_test() {

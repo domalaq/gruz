@@ -1,0 +1,24 @@
+# Production reverse proxy with automatic TLS 1.3 for Kazakhstan deployment
+gruz.kz, www.gruz.kz {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  # Gleam BEAM API, WebSockets, Health Probes & SSR SEO Corridor Pages
+  @backend path /api/* /ws /health /health/* /routes /routes/* /sitemap.xml /robots.txt
+  handle @backend {
+    reverse_proxy gruz-app:4000
+  }
+
+  # ReScript + React SPA static assets
+  handle {
+    root * /srv/public
+    try_files {path} /index.html
+    file_server
+  }
+}
