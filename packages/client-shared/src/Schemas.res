@@ -341,6 +341,119 @@ let crmActivitySchema: S.t<Domain.crmActivity> = S.object((s): Domain.crmActivit
 
 let crmActivityListSchema = S.object(s => s.field("items", S.array(crmActivitySchema)))
 
+let borderBookingSchema: S.t<Domain.borderBooking> = S.object((s): Domain.borderBooking => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  shipment_code: s.field("shipment_code", S.string),
+  driver_name: s.field("driver_name", S.string),
+  tractor_plate: s.field("tractor_plate", S.string),
+  checkpoint: s.field("checkpoint", S.string),
+  slot_at: s.field("slot_at", S.string),
+  integration_mode: s.field("integration_mode", S.string),
+  handoff_url: s.field("handoff_url", S.null(S.string)),
+  external_ticket_no: s.field("external_ticket_no", S.null(S.string)),
+  status: s.field("status", S.string),
+  disclaimer: s.field("disclaimer", S.string),
+})
+
+let customsBrokerSchema: S.t<Domain.customsBroker> = S.object((s): Domain.customsBroker => {
+  id: s.field("id", S.string),
+  company_name: s.field("company_name", S.string),
+  bin_iin: s.field("bin_iin", S.string),
+  contact_phone: s.field("contact_phone", S.string),
+  email: s.field("email", S.null(S.string)),
+  checkpoints: s.field("checkpoints", S.array(S.string)),
+  corridors: s.field("corridors", S.array(S.string)),
+  specializations: s.field("specializations", S.array(S.string)),
+  experience_years: s.field("experience_years", S.int),
+  license_ref: s.field("license_ref", S.string),
+  rating_avg: s.field("rating_avg", S.float),
+  reviews_count: s.field("reviews_count", S.int),
+  base_fee_kzt: s.field("base_fee_kzt", S.null(S.int)),
+  verified: s.field("verified", S.bool),
+})
+
+let customsBrokerListSchema = S.object(s => s.field("items", S.array(customsBrokerSchema)))
+
+let brokerRequestSchema: S.t<Domain.brokerRequest> = S.object((s): Domain.brokerRequest => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  broker_id: s.field("broker_id", S.string),
+  broker_name: s.field("broker_name", S.string),
+  corridor: s.field("corridor", S.string),
+  notes: s.field("notes", S.null(S.string)),
+  status: s.field("status", S.string),
+  created_at: s.field("created_at", S.string),
+})
+
+let intlPermitSchema: S.t<Domain.intlPermit> = S.object((s): Domain.intlPermit => {
+  id: s.field("id", S.string),
+  organization_id: s.field("organization_id", S.string),
+  shipment_code: s.field("shipment_code", S.null(S.string)),
+  permit_kind: s.field("permit_kind", S.string),
+  corridor: s.field("corridor", S.string),
+  permit_number: s.field("permit_number", S.string),
+  issuer: s.field("issuer", S.string),
+  expires_at: s.field("expires_at", S.string),
+  status: s.field("status", S.string),
+})
+
+let intlPermitListSchema = S.object(s => s.field("items", S.array(intlPermitSchema)))
+
+let insurancePolicySchema: S.t<Domain.insurancePolicy> = S.object((s): Domain.insurancePolicy => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  insurer_name: s.field("insurer_name", S.string),
+  coverage_type: s.field("coverage_type", S.string),
+  cargo_value_kzt: s.field("cargo_value_kzt", S.int),
+  premium_kzt: s.field("premium_kzt", S.int),
+  status: s.field("status", S.string),
+  policy_number: s.field("policy_number", S.null(S.string)),
+  valid_until: s.field("valid_until", S.null(S.string)),
+  legal_disclaimer: s.field("legal_disclaimer", S.string),
+})
+
+let gpsPingSchema: S.t<Domain.gpsPing> = S.object((s): Domain.gpsPing => {
+  id: s.field("id", S.int),
+  shipment_id: s.field("shipment_id", S.string),
+  lat: s.field("lat", S.float),
+  lng: s.field("lng", S.float),
+  speed_kmh: s.field("speed_kmh", S.float),
+  source: s.field("source", S.string),
+  location_label: s.field("location_label", S.string),
+  recorded_at: s.field("recorded_at", S.string),
+})
+
+let safeEscrowSchema: S.t<Domain.safeEscrow> = S.object((s): Domain.safeEscrow => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  provider_name: s.field("provider_name", S.string),
+  provider_ref: s.field("provider_ref", S.null(S.string)),
+  gross_amount_kzt: s.field("gross_amount_kzt", S.int),
+  platform_fee_kzt: s.field("platform_fee_kzt", S.int),
+  carrier_payout_kzt: s.field("carrier_payout_kzt", S.int),
+  prepayment_kzt: s.field("prepayment_kzt", S.int),
+  status: s.field("status", S.string),
+  loading_confirmed_at: s.field("loading_confirmed_at", S.null(S.string)),
+  delivery_confirmed_at: s.field("delivery_confirmed_at", S.null(S.string)),
+  dispute_reason: s.field("dispute_reason", S.null(S.string)),
+})
+
+let shipmentLogisticsBundleSchema: S.t<Domain.shipmentLogisticsBundle> = S.object(
+  (s): Domain.shipmentLogisticsBundle => {
+    shipment_code: s.field("shipment_code", S.string),
+    corridor: s.field("corridor", S.string),
+    gps_sharing_enabled: s.field("gps_sharing_enabled", S.bool),
+    gps_share_url: s.field("gps_share_url", S.null(S.string)),
+    border_bookings: s.field("border_bookings", S.array(borderBookingSchema)),
+    broker_requests: s.field("broker_requests", S.array(brokerRequestSchema)),
+    insurance_policies: s.field("insurance_policies", S.array(insurancePolicySchema)),
+    gps_pings: s.field("gps_pings", S.array(gpsPingSchema)),
+    safe_escrow: s.field("safe_escrow", S.null(safeEscrowSchema)),
+    required_permits: s.field("required_permits", S.array(S.string)),
+  },
+)
+
 let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
   S.parseJsonStringOrThrow(rawJson, authSessionSchema)
 
@@ -439,3 +552,27 @@ let parseCrmLeadListJson = (rawJson: string): array<Domain.crmLead> =>
 
 let parseCrmActivityListJson = (rawJson: string): array<Domain.crmActivity> =>
   S.parseJsonStringOrThrow(rawJson, crmActivityListSchema)
+
+let parseBorderBookingJson = (rawJson: string): Domain.borderBooking =>
+  S.parseJsonStringOrThrow(rawJson, borderBookingSchema)
+
+let parseCustomsBrokerJson = (rawJson: string): Domain.customsBroker =>
+  S.parseJsonStringOrThrow(rawJson, customsBrokerSchema)
+
+let parseCustomsBrokerListJson = (rawJson: string): array<Domain.customsBroker> =>
+  S.parseJsonStringOrThrow(rawJson, customsBrokerListSchema)
+
+let parseIntlPermitJson = (rawJson: string): Domain.intlPermit =>
+  S.parseJsonStringOrThrow(rawJson, intlPermitSchema)
+
+let parseIntlPermitListJson = (rawJson: string): array<Domain.intlPermit> =>
+  S.parseJsonStringOrThrow(rawJson, intlPermitListSchema)
+
+let parseInsurancePolicyJson = (rawJson: string): Domain.insurancePolicy =>
+  S.parseJsonStringOrThrow(rawJson, insurancePolicySchema)
+
+let parseSafeEscrowJson = (rawJson: string): Domain.safeEscrow =>
+  S.parseJsonStringOrThrow(rawJson, safeEscrowSchema)
+
+let parseShipmentLogisticsBundleJson = (rawJson: string): Domain.shipmentLogisticsBundle =>
+  S.parseJsonStringOrThrow(rawJson, shipmentLogisticsBundleSchema)

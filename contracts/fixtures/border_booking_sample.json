@@ -1,0 +1,14 @@
+{
+  "id": "cgr-demo-0842",
+  "shipment_id": "019b04e8-7c10-7000-8000-000000000842",
+  "shipment_code": "GRZ-2026-0842",
+  "driver_name": "Серик Нурланов",
+  "tractor_plate": "02 745 KZ 02",
+  "checkpoint": "ПП «Нур Жолы» — Хоргос",
+  "slot_at": "2026-12-11T08:30:00Z",
+  "integration_mode": "handoff_prefill",
+  "handoff_url": "https://cgr.qoldau.kz/ru/queue/new?plate=02%20745%20KZ%2002&date=2026-12-11",
+  "external_ticket_no": "CGR-KZ-2026-1211-8841",
+  "status": "booked",
+  "disclaimer": "CarGoRuqsat — казахстанская система электронной очереди на выезд из РК; требования китайской стороны и таможенные процедуры КНР оформляются отдельно. ГРУЗ.КОМ не хранит пароли и закрытые ключи ЭЦП."
+}

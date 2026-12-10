@@ -110,3 +110,33 @@ test("unified_card_sample.json conforms to Sury schema", () => {
   assert.equal(card.shipment.code, "GRZ-2026-0842");
   assert.equal(card.shipper_bin, "040240000122");
 });
+
+test("border_booking_sample.json conforms to Sury schema", () => {
+  const b = Schemas.parseBorderBookingJson(readFixture("border_booking_sample.json"));
+  assert.equal(b.shipment_code, "GRZ-2026-0842");
+  assert.equal(b.external_ticket_no, "CGR-KZ-2026-1211-8841");
+});
+
+test("customs_broker_sample.json conforms to Sury schema", () => {
+  const brk = Schemas.parseCustomsBrokerJson(readFixture("customs_broker_sample.json"));
+  assert.equal(brk.bin_iin, "140540018291");
+  assert.equal(brk.verified, true);
+});
+
+test("intl_permit_sample.json conforms to Sury schema", () => {
+  const prm = Schemas.parseIntlPermitJson(readFixture("intl_permit_sample.json"));
+  assert.equal(prm.corridor, "KZ-CN");
+  assert.equal(Domain.permitKindLabelRu(prm.permit_kind), "Двусторонний дозвол");
+});
+
+test("insurance_policy_sample.json conforms to Sury schema", () => {
+  const ins = Schemas.parseInsurancePolicyJson(readFixture("insurance_policy_sample.json"));
+  assert.equal(ins.status, "active_policy");
+  assert.equal(ins.premium_kzt, 33000);
+});
+
+test("safe_escrow_sample.json conforms to Sury schema", () => {
+  const esc = Schemas.parseSafeEscrowJson(readFixture("safe_escrow_sample.json"));
+  assert.equal(esc.status, "reserved");
+  assert.equal(Domain.escrowStatusLabelRu(esc.status), "Средства зарезервированы (Эскроу)");
+});

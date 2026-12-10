@@ -20,6 +20,7 @@ import gruz/domain/organization
 import gruz/domain/settlement
 import gruz/domain/shipment
 import gruz/domain/stage2
+import gruz/domain/stage3
 import gruz/domain/verification
 import gruz/jobs/expiry_worker
 import gruz/web/seo
@@ -426,6 +427,161 @@ pub fn all_golden_fixtures_contract_roundtrip_test() {
     |> json.to_string
     |> json.parse(stage2.unified_card_decoder())
   assert reparsed_ucard == ucard
+
+  let assert Ok(raw_border) =
+    simplifile.read("../contracts/fixtures/border_booking_sample.json")
+  let assert Ok(bb) = json.parse(raw_border, stage3.border_booking_decoder())
+  let assert Ok(reparsed_bb) =
+    bb
+    |> stage3.border_booking_to_json
+    |> json.to_string
+    |> json.parse(stage3.border_booking_decoder())
+  assert reparsed_bb == bb
+
+  let assert Ok(raw_brk) =
+    simplifile.read("../contracts/fixtures/customs_broker_sample.json")
+  let assert Ok(brk) = json.parse(raw_brk, stage3.customs_broker_decoder())
+  let assert Ok(reparsed_brk) =
+    brk
+    |> stage3.customs_broker_to_json
+    |> json.to_string
+    |> json.parse(stage3.customs_broker_decoder())
+  assert reparsed_brk == brk
+
+  let assert Ok(raw_prm) =
+    simplifile.read("../contracts/fixtures/intl_permit_sample.json")
+  let assert Ok(prm) = json.parse(raw_prm, stage3.intl_permit_decoder())
+  let assert Ok(reparsed_prm) =
+    prm
+    |> stage3.intl_permit_to_json
+    |> json.to_string
+    |> json.parse(stage3.intl_permit_decoder())
+  assert reparsed_prm == prm
+
+  let assert Ok(raw_ins) =
+    simplifile.read("../contracts/fixtures/insurance_policy_sample.json")
+  let assert Ok(ins) = json.parse(raw_ins, stage3.insurance_policy_decoder())
+  let assert Ok(reparsed_ins) =
+    ins
+    |> stage3.insurance_policy_to_json
+    |> json.to_string
+    |> json.parse(stage3.insurance_policy_decoder())
+  assert reparsed_ins == ins
+
+  let assert Ok(raw_esc) =
+    simplifile.read("../contracts/fixtures/safe_escrow_sample.json")
+  let assert Ok(esc) = json.parse(raw_esc, stage3.safe_escrow_decoder())
+  let assert Ok(reparsed_esc) =
+    esc
+    |> stage3.safe_escrow_to_json
+    |> json.to_string
+    |> json.parse(stage3.safe_escrow_decoder())
+  assert reparsed_esc == esc
+}
+
+pub fn stage3_border_brokers_insurance_gps_safe_test() {
+  let assert Ok(app_store) = store.start(None)
+
+  // CarGoRuqsat booking + ticket confirmation + archive linkage
+  let assert Ok(booking) =
+    store.create_border_booking(
+      app_store,
+      "GRZ-2026-0842",
+      "org-demo-carrier",
+      "drv-demo-1",
+      "veh-demo-1",
+      "ПП «Достык» — Алашанькоу",
+      "2026-12-15T09:00:00Z",
+      None,
+    )
+  assert booking.status == "prepared"
+  assert string.contains(booking.disclaimer, "CarGoRuqsat")
+
+  let assert Ok(booked) =
+    store.confirm_border_ticket(app_store, booking.id, "CGR-KZ-2026-1215-9901")
+  assert booked.status == "booked"
+  assert booked.external_ticket_no == Some("CGR-KZ-2026-1215-9901")
+
+  // Customs Brokers directory & shipment-linked request
+  let cn_brokers = store.list_customs_brokers(app_store, "KZ-CN")
+  assert cn_brokers != []
+  let assert Ok(brk_req) =
+    store.create_broker_request(
+      app_store,
+      "GRZ-2026-0842",
+      "brk-demo-khorgos",
+      "org-demo-carrier",
+      Some("Оформление ДТ на импорт оборудования"),
+    )
+  assert brk_req.status == "requested"
+
+  // Permits / Dozvols
+  let assert Ok(prm) =
+    store.create_permit(
+      app_store,
+      "org-demo-carrier",
+      Some("GRZ-2026-0842"),
+      "dozvol_transit",
+      "KZ-CN",
+      "DOZ-CN-2026-7711",
+      "Комитет транспорта МИИР РК",
+      "2027-06-30",
+    )
+  assert prm.status == "active"
+
+  // Cargo Insurance Quote -> Active Policy with legal disclaimer
+  let assert Ok(quote) =
+    store.create_insurance_quote(
+      app_store,
+      "GRZ-2026-0842",
+      "org-demo-carrier",
+      "АО «Евразия»",
+      "all_risks",
+      15_000_000,
+    )
+  assert quote.status == "quoted"
+  assert quote.premium_kzt == 33_000
+  assert string.contains(quote.legal_disclaimer, "не означают")
+  let assert Ok(active_pol) =
+    store.activate_insurance_policy(app_store, quote.id)
+  assert active_pol.status == "active_policy"
+  assert active_pol.policy_number != None
+
+  // GPS Sharing Toggle + Ping
+  let assert Ok(#(True, Some(share_url))) =
+    store.toggle_gps_sharing(app_store, "GRZ-2026-0842", True)
+  assert string.starts_with(share_url, "/track/")
+  let assert Ok(ping) =
+    store.record_gps_ping(
+      app_store,
+      "GRZ-2026-0842",
+      44.1501,
+      80.4012,
+      54.5,
+      "driver_app",
+      "Трасса Алматы — Хоргос, 12 км до ПП",
+    )
+  assert ping.speed_kmh == 54.5
+
+  // SAFE Escrow progression: reserve -> confirm_delivery_and_release
+  let assert Ok(released) =
+    store.transition_safe_escrow(
+      app_store,
+      "GRZ-2026-0842",
+      "confirm_delivery_and_release",
+      150_000,
+      None,
+    )
+  assert released.status == "released"
+
+  // Full logistics bundle aggregates everything
+  let assert Ok(bundle) =
+    store.get_shipment_logistics_bundle(app_store, "GRZ-2026-0842")
+  assert bundle.border_bookings != []
+  assert bundle.broker_requests != []
+  assert bundle.insurance_policies != []
+  assert bundle.gps_pings != []
+  assert bundle.required_permits != []
 }
 
 pub fn stage2_unified_card_edoc_chat_archive_crm_test() {
@@ -865,7 +1021,103 @@ pub fn live_postgresql_18_postgis_integration_test() {
         store.update_crm_stage(app_store, pg_lead.id, "won")
       assert pg_lead_won.stage == "won"
 
+      // Test live PostgreSQL 18 + PostGIS 3.7 Stage 3: Brokers, Permits, Insurance, PostGIS GPS Ping, SAFE Escrow
+      let pg_brokers = store.list_customs_brokers(app_store, "KZ-CN")
+      let assert [first_broker, ..] = pg_brokers
+      let assert Ok(pg_brk_req) =
+        store.create_broker_request(
+          app_store,
+          pg_ship.code,
+          first_broker.id,
+          org.id,
+          Some("PG18 live broker request"),
+        )
+      assert pg_brk_req.status == "requested"
+
+      let assert Ok(pg_prm) =
+        store.create_permit(
+          app_store,
+          org.id,
+          Some(pg_ship.code),
+          "dozvol_bilateral",
+          "KZ-CN",
+          "PG18-DOZ-001",
+          "МИИР РК",
+          "2027-06-30",
+        )
+      assert pg_prm.permit_number == "PG18-DOZ-001"
+
+      let assert Ok(pg_quote) =
+        store.create_insurance_quote(
+          app_store,
+          pg_ship.code,
+          org.id,
+          "АО «Евразия»",
+          "all_risks",
+          12_000_000,
+        )
+      let assert Ok(pg_pol) =
+        store.activate_insurance_policy(app_store, pg_quote.id)
+      assert pg_pol.status == "active_policy"
+
+      let assert Ok(pg_ping) =
+        store.record_gps_ping(
+          app_store,
+          pg_ship.code,
+          44.1422,
+          80.3881,
+          48.0,
+          "driver_app",
+          "ПП «Нур Жолы» — Хоргос (PG18 PostGIS)",
+        )
+      assert pg_ping.lat == 44.1422
+
+      let assert Ok(pg_esc_res) =
+        store.transition_safe_escrow(
+          app_store,
+          pg_ship.code,
+          "reserve",
+          200_000,
+          None,
+        )
+      assert pg_esc_res.status == "reserved"
+      let assert Ok(pg_esc_rel) =
+        store.transition_safe_escrow(
+          app_store,
+          pg_ship.code,
+          "confirm_delivery_and_release",
+          200_000,
+          None,
+        )
+      assert pg_esc_rel.status == "released"
+
+      let assert Ok(pg_bundle) =
+        store.get_shipment_logistics_bundle(app_store, pg_ship.code)
+      assert pg_bundle.gps_pings != []
+      assert pg_bundle.insurance_policies != []
+      assert pg_bundle.broker_requests != []
+
       // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM safe_transactions WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM gps_pings WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM insurance_policies WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM intl_permits WHERE organization_id = $1::uuid")
+        |> pog.parameter(pog.text(org.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM broker_requests WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
       let _ =
         pog.query("DELETE FROM crm_leads WHERE id = $1::uuid")
         |> pog.parameter(pog.text(pg_lead.id))

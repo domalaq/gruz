@@ -7,7 +7,7 @@
 @val external encodeURIComponent: string => string = "encodeURIComponent"
 
 type authMode = OtpLogin | PasswordLogin | Register
-type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks | Shipments | Archive | Crm
+type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks | Shipments | Customs | Archive | Crm
 
 let apiRequest = async (
   ~method="GET",
@@ -143,6 +143,24 @@ let make = () => {
   // Admin moderation form
   let (modNote, setModNote) = React.useState(() => "")
 
+  // Stage 3: International Logistics state (CarGoRuqsat, Brokers, Permits, Insurance, GPS, SAFE)
+  let (logisticsBundle, setLogisticsBundle) = React.useState(
+    (): option<Domain.shipmentLogisticsBundle> => None,
+  )
+  let (brokers, setBrokers) = React.useState((): array<Domain.customsBroker> => [])
+  let (brokerCorridor, setBrokerCorridor) = React.useState(() => "ALL")
+  let (permits, setPermits) = React.useState((): array<Domain.intlPermit> => [])
+  let (borderCheckpoint, setBorderCheckpoint) = React.useState(() => "ПП «Достык» — Алашанькоу")
+  let (borderSlot, setBorderSlot) = React.useState(() => "2026-12-14T09:00:00Z")
+  let (insurerName, setInsurerName) = React.useState(() => "АО «Евразия»")
+  let (insCoverage, setInsCoverage) = React.useState(() => "all_risks")
+  let (insCargoValue, setInsCargoValue) = React.useState(() => "15000000")
+  let (gpsLabel, setGpsLabel) = React.useState(() => "ПП «Нур Жолы» — пройдена весовая, выезд в КНР")
+  let (prmKind, setPrmKind) = React.useState(() => "dozvol_transit")
+  let (prmCorridor, setPrmCorridor) = React.useState(() => "KZ-CN")
+  let (prmNumber, setPrmNumber) = React.useState(() => "DOZ-KZ-CN-2026-99142")
+  let (prmExpires, setPrmExpires) = React.useState(() => "2027-06-30")
+
   let refreshWorkspace = async (token: string) => {
     switch await apiRequest(~path="/api/v1/fleet/vehicles", ~token=Some(token)) {
     | Ok(raw) => setVehicles(_ => Schemas.parseVehicleListJson(raw))
@@ -186,6 +204,16 @@ let make = () => {
     }
     switch await apiRequest(~path="/api/v1/crm/leads", ~token=Some(token)) {
     | Ok(raw) => setCrmLeads(_ => Schemas.parseCrmLeadListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(
+      ~path="/api/v1/brokers?corridor=" ++ encodeURIComponent(brokerCorridor),
+    ) {
+    | Ok(raw) => setBrokers(_ => Schemas.parseCustomsBrokerListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/permits", ~token=Some(token)) {
+    | Ok(raw) => setPermits(_ => Schemas.parseIntlPermitListJson(raw))
     | Error(_) => ()
     }
   }
@@ -304,6 +332,211 @@ let make = () => {
     switch await apiRequest(~path="/api/v1/shipments/" ++ code ++ "/card", ~token=Some(s.token)) {
     | Error(msg) => setErrorMsg(_ => Some(msg))
     | Ok(raw) => setActiveCard(_ => Some(Schemas.parseUnifiedCardJson(raw)))
+    }
+    switch await apiRequest(~path="/api/v1/shipments/" ++ code ++ "/logistics", ~token=Some(s.token)) {
+    | Ok(raw) => setLogisticsBundle(_ => Some(Schemas.parseShipmentLogisticsBundleJson(raw)))
+    | Error(_) => ()
+    }
+  }
+
+  let onPrepareBorder = async (e: JsxEvent.Form.t, code: string, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let drvId = switch drivers[0] {
+    | Some(d) => d.id
+    | None => "drv-demo-1"
+    }
+    let vehId = switch vehicles[0] {
+    | Some(v) => v.id
+    | None => "veh-demo-1"
+    }
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/border",
+      ~token=Some(s.token),
+      ~body=Some({
+        "driver_id": drvId,
+        "tractor_id": vehId,
+        "checkpoint": borderCheckpoint,
+        "slot_at": borderSlot,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Заявка CarGoRuqsat подготовлена (данные водителя и ТС подставлены автоматически)."))
+      await onOpenUnifiedCard(code, s)
+    }
+  }
+
+  let onConfirmBorderTicket = async (bookingId: string, code: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let ticketNo = "CGR-KZ-2026-1214-4490"
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/border/" ++ bookingId ++ "/ticket",
+      ~token=Some(s.token),
+      ~body=Some({"external_ticket_no": ticketNo}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Талон CarGoRuqsat №" ++ ticketNo ++ " прикреплён к рейсу и сохранён в 5-летний архив!"))
+      await onOpenUnifiedCard(code, s)
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onQuoteInsurance = async (e: JsxEvent.Form.t, code: string, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let valInt = Int.fromString(insCargoValue)->Option.getOr(15000000)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/insurance/quote",
+      ~token=Some(s.token),
+      ~body=Some({
+        "insurer_name": insurerName,
+        "coverage_type": insCoverage,
+        "cargo_value_kzt": valInt,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Предварительный расчёт страхования готов. Полис вступит в силу после оплаты и выпуска."))
+      await onOpenUnifiedCard(code, s)
+    }
+  }
+
+  let onActivateInsurance = async (policyId: string, code: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/insurance/" ++ policyId ++ "/activate",
+      ~token=Some(s.token),
+      ~body=Some({"confirm": true}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Страховой полис выпущен и сохранён в 5-летний архив перевозки!"))
+      await onOpenUnifiedCard(code, s)
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onToggleGpsSharing = async (code: string, enabled: bool, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/gps/sharing",
+      ~token=Some(s.token),
+      ~body=Some({"enabled": enabled}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some(
+        enabled
+          ? "Передача GPS-геолокации включена (водитель может отключить в любой момент)."
+          : "Передача GPS-геолокации приостановлена водителем.",
+      ))
+      await onOpenUnifiedCard(code, s)
+    }
+  }
+
+  let onSendGpsPing = async (code: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/gps/ping",
+      ~token=Some(s.token),
+      ~body=Some({
+        "lat": 44.1618,
+        "lng": 80.4205,
+        "speed_kmh": 58.0,
+        "source": "driver_app",
+        "location_label": gpsLabel,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("GPS-координаты (PostGIS) записаны и отправлены заказчику."))
+      await onOpenUnifiedCard(code, s)
+    }
+  }
+
+  let onSafeAction = async (code: string, action: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ code ++ "/safe",
+      ~token=Some(s.token),
+      ~body=Some({"action": action, "prepayment_kzt": 150000}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("SAFE-расчёт обновлён: " ++ action))
+      await onOpenUnifiedCard(code, s)
+    }
+  }
+
+  let onFilterBrokers = async (corridor: string) => {
+    setBrokerCorridor(_ => corridor)
+    switch await apiRequest(~path="/api/v1/brokers?corridor=" ++ encodeURIComponent(corridor)) {
+    | Ok(raw) => setBrokers(_ => Schemas.parseCustomsBrokerListJson(raw))
+    | Error(_) => ()
+    }
+  }
+
+  let onRequestBroker = async (brokerId: string, brokerName: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let targetCode = switch activeCard {
+    | Some(c) => c.shipment.code
+    | None =>
+      switch shipments[0] {
+      | Some(sh) => sh.code
+      | None => "GRZ-2026-0842"
+      }
+    }
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ targetCode ++ "/broker-requests",
+      ~token=Some(s.token),
+      ~body=Some({"broker_id": brokerId, "notes": "Запрос таможенного оформления по рейсу " ++ targetCode}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Запрос отправлен брокеру " ++ brokerName ++ " и прикреплён к рейсу " ++ targetCode ++ "!"))
+      await onOpenUnifiedCard(targetCode, s)
+    }
+  }
+
+  let onAddPermit = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/permits",
+      ~token=Some(s.token),
+      ~body=Some({
+        "shipment_code": "GRZ-2026-0842",
+        "permit_kind": prmKind,
+        "corridor": prmCorridor,
+        "permit_number": prmNumber,
+        "issuer": "Комитет транспорта МИИР РК",
+        "expires_at": prmExpires,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Разрешение / дозвол зарегистрировано и поставлено на автоконтроль сроков."))
+      await refreshWorkspace(s.token)
     }
   }
 
@@ -791,7 +1024,7 @@ let make = () => {
       <div>
         <h1> {React.string("ГРУЗ.КОМ")} </h1>
         <p className="muted">
-          {React.string("Этап 2 • Единая карточка, ЭДО с ЭЦП, 5-летний архив и CRM продаж")}
+          {React.string("Этап 3 • Международная логистика: CarGoRuqsat, Таможня, Страхование, GPS и SAFE")}
         </p>
       </div>
       {switch session {
@@ -1102,6 +1335,11 @@ let make = () => {
             className={"tab-btn " ++ (tab == Shipments ? "active" : "")}
             onClick={_ => setTab(_ => Shipments)}>
             {React.string("Мои рейсы (" ++ Int.toString(Array.length(shipments)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Customs ? "active" : "")}
+            onClick={_ => setTab(_ => Customs)}>
+            {React.string("Таможня и Дозволы (" ++ Int.toString(Array.length(brokers)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Archive ? "active" : "")}
@@ -1916,6 +2154,320 @@ let make = () => {
                   </div>
                 </div>
 
+                {switch logisticsBundle {
+                | Some(lb) =>
+                  <div className="grid-2" style={{marginBottom: "14px"}}>
+                    <div className="card" style={{marginBottom: "0"}}>
+                      <h3 style={{fontSize: "14px", marginBottom: "6px"}}>
+                        {React.string("Граница и CarGoRuqsat (" ++ lb.corridor ++ ")")}
+                      </h3>
+                      <p className="muted" style={{fontSize: "11px", marginBottom: "8px"}}>
+                        {React.string(
+                          "CarGoRuqsat — электронная очередь РК на выезд; требования КНР оформляются отдельно. Ключи ЭЦП и пароли не хранятся.",
+                        )}
+                      </p>
+                      {lb.border_bookings
+                      ->Array.map((b: Domain.borderBooking) =>
+                        <div
+                          key={b.id}
+                          style={{
+                            padding: "8px",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: "8px",
+                            marginBottom: "8px",
+                          }}>
+                          <div className="row">
+                            <strong> {React.string(b.checkpoint)} </strong>
+                            <span className={b.status == "booked" ? "badge" : "badge badge-warn"}>
+                              {React.string(b.status == "booked" ? "✓ Талон получен" : "Подготовлено")}
+                            </span>
+                          </div>
+                          <p className="muted" style={{fontSize: "12px"}}>
+                            {React.string(
+                              b.driver_name ++
+                              " • " ++
+                              b.tractor_plate ++
+                              " • Слот: " ++
+                              b.slot_at ++
+                              switch b.external_ticket_no {
+                              | Some(t) => " • Талон №" ++ t
+                              | None => ""
+                              },
+                            )}
+                          </p>
+                          <div className="row" style={{marginTop: "6px"}}>
+                            {switch b.handoff_url {
+                            | Some(u) =>
+                              <a
+                                href={u}
+                                target="_blank"
+                                className="btn btn-outline"
+                                style={{fontSize: "12px", textDecoration: "none"}}>
+                                {React.string("Открыть CarGoRuqsat ↗")}
+                              </a>
+                            | None => React.null
+                            }}
+                            {b.status != "booked"
+                              ? <button
+                                  className="btn btn-emerald"
+                                  onClick={_ => {
+                                    let _ = onConfirmBorderTicket(b.id, card.shipment.code, s)
+                                  }}>
+                                  {React.string("Загрузить талон")}
+                                </button>
+                              : React.null}
+                          </div>
+                        </div>
+                      )
+                      ->React.array}
+                      <form
+                        onSubmit={e => {let _ = onPrepareBorder(e, card.shipment.code, s)}}
+                        style={{marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #f1f5f9"}}>
+                        <div className="grid-2">
+                          <select
+                            className="select"
+                            value={borderCheckpoint}
+                            onChange={e => setBorderCheckpoint(_ => JsxEvent.Form.target(e)["value"])}>
+                            <option value="ПП «Нур Жолы» — Хоргос">
+                              {React.string("ПП «Нур Жолы» — Хоргос")}
+                            </option>
+                            <option value="ПП «Достык» — Алашанькоу">
+                              {React.string("ПП «Достык» — Алашанькоу")}
+                            </option>
+                            <option value="ПП «Бахты» — Покиту">
+                              {React.string("ПП «Бахты» — Покиту")}
+                            </option>
+                            <option value="ПП «Майкапчагай» — Зимунай">
+                              {React.string("ПП «Майкапчагай» — Зимунай")}
+                            </option>
+                          </select>
+                          <input
+                            className="input"
+                            value={borderSlot}
+                            onChange={e => setBorderSlot(_ => JsxEvent.Form.target(e)["value"])}
+                          />
+                        </div>
+                        <button className="btn btn-primary" type_="submit" style={{marginTop: "6px"}}>
+                          {React.string("Подготовить очередь CarGoRuqsat")}
+                        </button>
+                      </form>
+                      <div style={{marginTop: "8px"}}>
+                        <strong style={{fontSize: "12px"}}>
+                          {React.string("Обязательные документы по коридору:")}
+                        </strong>
+                        {lb.required_permits
+                        ->Array.mapWithIndex((req, idx) =>
+                          <p key={Int.toString(idx)} className="muted" style={{fontSize: "11px"}}>
+                            {React.string("• " ++ req)}
+                          </p>
+                        )
+                        ->React.array}
+                      </div>
+                    </div>
+
+                    <div className="card" style={{marginBottom: "0"}}>
+                      <h3 style={{fontSize: "14px", marginBottom: "6px"}}>
+                        {React.string("Страхование груза и SAFE-эскроу")}
+                      </h3>
+                      {switch lb.safe_escrow {
+                      | Some(esc) =>
+                        <div
+                          style={{
+                            padding: "8px",
+                            background: "#f8fafc",
+                            border: "1px solid #cbd5e1",
+                            borderRadius: "8px",
+                            marginBottom: "10px",
+                          }}>
+                          <div className="row">
+                            <strong> {React.string("SAFE • " ++ esc.provider_name)} </strong>
+                            <span className="badge">
+                              {React.string(Domain.escrowStatusLabelRu(esc.status))}
+                            </span>
+                          </div>
+                          <p className="muted" style={{fontSize: "12px"}}>
+                            {React.string(
+                              "Сумма: " ++
+                              Domain.formatKzt(esc.gross_amount_kzt) ++
+                              " • Комиссия: " ++
+                              Domain.formatKzt(esc.platform_fee_kzt) ++
+                              " • Перевозчику: " ++
+                              Domain.formatKzt(esc.carrier_payout_kzt),
+                            )}
+                          </p>
+                          <div className="row" style={{marginTop: "6px", flexWrap: "wrap"}}>
+                            <button
+                              className="btn btn-outline"
+                              onClick={_ => {let _ = onSafeAction(card.shipment.code, "reserve", s)}}>
+                              {React.string("Резерв эскроу")}
+                            </button>
+                            <button
+                              className="btn btn-emerald"
+                              onClick={_ => {
+                                let _ = onSafeAction(
+                                  card.shipment.code,
+                                  "confirm_delivery_and_release",
+                                  s,
+                                )
+                              }}>
+                              {React.string("Подтвердить доставку и выплатить")}
+                            </button>
+                          </div>
+                        </div>
+                      | None => React.null
+                      }}
+
+                      <form
+                        onSubmit={e => {let _ = onQuoteInsurance(e, card.shipment.code, s)}}
+                        style={{marginBottom: "8px"}}>
+                        <div className="grid-2">
+                          <select
+                            className="select"
+                            value={insurerName}
+                            onChange={e => setInsurerName(_ => JsxEvent.Form.target(e)["value"])}>
+                            <option value="АО «Евразия»"> {React.string("АО «Евразия»")} </option>
+                            <option value="АО «Халык-Казахинстрах»">
+                              {React.string("АО «Халык-Казахинстрах»")}
+                            </option>
+                            <option value="АО «Номад Иншуранс»">
+                              {React.string("АО «Номад Иншуранс»")}
+                            </option>
+                          </select>
+                          <input
+                            className="input"
+                            value={insCargoValue}
+                            placeholder="Стоимость груза (₸)"
+                            onChange={e => setInsCargoValue(_ => JsxEvent.Form.target(e)["value"])}
+                          />
+                        </div>
+                        <div className="row" style={{marginTop: "6px"}}>
+                          <select
+                            className="select"
+                            style={{flex: "1"}}
+                            value={insCoverage}
+                            onChange={e => setInsCoverage(_ => JsxEvent.Form.target(e)["value"])}>
+                            <option value="all_risks"> {React.string("С ответственностью за все риски (0.22%)")} </option>
+                            <option value="named_perils"> {React.string("Поименованные риски (0.14%)")} </option>
+                          </select>
+                          <button className="btn btn-primary" type_="submit">
+                            {React.string("Застраховать груз")}
+                          </button>
+                        </div>
+                      </form>
+                      {lb.insurance_policies
+                      ->Array.map((pol: Domain.insurancePolicy) =>
+                        <div
+                          key={pol.id}
+                          style={{
+                            padding: "8px",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: "8px",
+                            marginBottom: "6px",
+                          }}>
+                          <div className="row">
+                            <strong>
+                              {React.string(
+                                pol.insurer_name ++ " • Премия " ++ Domain.formatKzt(pol.premium_kzt),
+                              )}
+                            </strong>
+                            <span
+                              className={pol.status == "active_policy" ? "badge" : "badge badge-warn"}>
+                              {React.string(
+                                pol.status == "active_policy"
+                                  ? "✓ Полис активен"
+                                  : "Предварительный расчёт",
+                              )}
+                            </span>
+                          </div>
+                          <p className="muted" style={{fontSize: "11px"}}>
+                            {React.string(
+                              switch pol.policy_number {
+                              | Some(no) => "Полис №" ++ no ++ " (сохранён в архиве)"
+                              | None => pol.legal_disclaimer
+                              },
+                            )}
+                          </p>
+                          {pol.status != "active_policy"
+                            ? <button
+                                className="btn btn-emerald"
+                                style={{marginTop: "6px"}}
+                                onClick={_ => {
+                                  let _ = onActivateInsurance(pol.id, card.shipment.code, s)
+                                }}>
+                                {React.string("Оплатить и выпустить полис")}
+                              </button>
+                            : React.null}
+                        </div>
+                      )
+                      ->React.array}
+
+                      <div
+                        style={{
+                          marginTop: "10px",
+                          paddingTop: "8px",
+                          borderTop: "1px solid #f1f5f9",
+                        }}>
+                        <div className="row" style={{marginBottom: "6px"}}>
+                          <strong style={{fontSize: "13px"}}>
+                            {React.string("GPS-трекинг и контроль водителя")}
+                          </strong>
+                          <button
+                            className="btn btn-outline"
+                            onClick={_ => {
+                              let _ = onToggleGpsSharing(
+                                card.shipment.code,
+                                !lb.gps_sharing_enabled,
+                                s,
+                              )
+                            }}>
+                            {React.string(
+                              lb.gps_sharing_enabled ? "GPS: Вкл (выключить)" : "GPS: Выкл (включить)",
+                            )}
+                          </button>
+                        </div>
+                        {switch lb.gps_share_url {
+                        | Some(url) =>
+                          <p className="muted" style={{fontSize: "11px"}}>
+                            {React.string("Временная ссылка отслеживания: " ++ url)}
+                          </p>
+                        | None => React.null
+                        }}
+                        <div className="row" style={{marginTop: "6px"}}>
+                          <input
+                            className="input"
+                            style={{flex: "1"}}
+                            value={gpsLabel}
+                            onChange={e => setGpsLabel(_ => JsxEvent.Form.target(e)["value"])}
+                          />
+                          <button
+                            className="btn btn-primary"
+                            onClick={_ => {let _ = onSendGpsPing(card.shipment.code, s)}}>
+                            {React.string("Отправить GPS-точку")}
+                          </button>
+                        </div>
+                        {lb.gps_pings
+                        ->Array.map((gp: Domain.gpsPing) =>
+                          <p key={Int.toString(gp.id)} className="muted" style={{fontSize: "11px", marginTop: "4px"}}>
+                            {React.string(
+                              "📍 " ++
+                              gp.location_label ++
+                              " (" ++
+                              Float.toString(gp.lat) ++
+                              ", " ++
+                              Float.toString(gp.lng) ++
+                              " • " ++
+                              Float.toString(gp.speed_kmh) ++
+                              " км/ч)",
+                            )}
+                          </p>
+                        )
+                        ->React.array}
+                      </div>
+                    </div>
+                  </div>
+                | None => React.null
+                }}
+
                 <div className="card" style={{marginBottom: "0"}}>
                   <h3 style={{fontSize: "14px", marginBottom: "8px"}}>
                     {React.string(
@@ -1996,6 +2548,158 @@ let make = () => {
             ->React.array}
           </div>
 
+        | Customs =>
+          <div className="grid-2">
+            <div>
+              <div className="card row" style={{marginBottom: "12px"}}>
+                <strong> {React.string("Проверенные таможенные брокеры (реестр КГД МФ РК)")} </strong>
+                <select
+                  className="select"
+                  style={{width: "150px"}}
+                  value={brokerCorridor}
+                  onChange={e => {let _ = onFilterBrokers(JsxEvent.Form.target(e)["value"])}}>
+                  <option value="ALL"> {React.string("Все коридоры")} </option>
+                  <option value="KZ-CN"> {React.string("Казахстан — Китай")} </option>
+                  <option value="KZ-RU"> {React.string("Казахстан — Россия")} </option>
+                  <option value="KZ-UZ"> {React.string("Казахстан — Узбекистан")} </option>
+                  <option value="KZ-EU"> {React.string("Казахстан — Европа")} </option>
+                </select>
+              </div>
+              {brokers
+              ->Array.map((b: Domain.customsBroker) =>
+                <article key={b.id} className="card">
+                  <div className="row">
+                    <strong> {React.string(b.company_name)} </strong>
+                    <span className="badge">
+                      {React.string(
+                        "★ " ++
+                        Float.toString(b.rating_avg) ++
+                        " (" ++
+                        Int.toString(b.reviews_count) ++
+                        ")",
+                      )}
+                    </span>
+                  </div>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(
+                      "БИН " ++
+                      b.bin_iin ++
+                      " • " ++
+                      b.license_ref ++
+                      " • Опыт " ++
+                      Int.toString(b.experience_years) ++
+                      " лет",
+                    )}
+                  </p>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(
+                      "Пункты пропуска: " ++
+                      Array.join(b.checkpoints, ", ") ++
+                      " • Специализация: " ++
+                      Array.join(b.specializations, ", "),
+                    )}
+                  </p>
+                  <div className="row" style={{marginTop: "8px"}}>
+                    <span className="badge badge-neutral">
+                      {React.string(
+                        switch b.base_fee_kzt {
+                        | Some(fee) => "От " ++ Domain.formatKzt(fee)
+                        | None => "По запросу"
+                        },
+                      )}
+                    </span>
+                    <button
+                      className="btn btn-primary"
+                      onClick={_ => {let _ = onRequestBroker(b.id, b.company_name, s)}}>
+                      {React.string("Отправить запрос по рейсу")}
+                    </button>
+                  </div>
+                </article>
+              )
+              ->React.array}
+            </div>
+
+            <div>
+              <form className="card" onSubmit={e => {let _ = onAddPermit(e, s)}}>
+                <h3 style={{fontSize: "15px", marginBottom: "10px"}}>
+                  {React.string("Разрешительные документы и дозволы (автоконтроль сроков)")}
+                </h3>
+                <div className="grid-2">
+                  <div className="field">
+                    <label> {React.string("Тип разрешения")} </label>
+                    <select
+                      className="select"
+                      value={prmKind}
+                      onChange={e => setPrmKind(_ => JsxEvent.Form.target(e)["value"])}>
+                      <option value="dozvol_bilateral"> {React.string("Двусторонний дозвол")} </option>
+                      <option value="dozvol_transit"> {React.string("Транзитный дозвол")} </option>
+                      <option value="oversize_special"> {React.string("Негабарит (спецразрешение)")} </option>
+                      <option value="adr_dangerous"> {React.string("Опасный груз (ADR)")} </option>
+                      <option value="tir_carnet"> {React.string("Книжка МДП (TIR Carnet)")} </option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label> {React.string("Коридор")} </label>
+                    <select
+                      className="select"
+                      value={prmCorridor}
+                      onChange={e => setPrmCorridor(_ => JsxEvent.Form.target(e)["value"])}>
+                      <option value="KZ-CN"> {React.string("KZ-CN (Китай)")} </option>
+                      <option value="KZ-RU"> {React.string("KZ-RU (Россия)")} </option>
+                      <option value="KZ-UZ"> {React.string("KZ-UZ (Узбекистан)")} </option>
+                      <option value="KZ-EU"> {React.string("KZ-EU (Европа)")} </option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label> {React.string("Номер документа")} </label>
+                    <input
+                      className="input"
+                      value={prmNumber}
+                      onChange={e => setPrmNumber(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                  <div className="field">
+                    <label> {React.string("Действует до")} </label>
+                    <input
+                      className="input"
+                      value={prmExpires}
+                      onChange={e => setPrmExpires(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                </div>
+                <button className="btn btn-emerald" type_="submit">
+                  {React.string("Зарегистрировать дозвол")}
+                </button>
+              </form>
+
+              {permits
+              ->Array.map((p: Domain.intlPermit) =>
+                <article key={p.id} className="card">
+                  <div className="row">
+                    <strong>
+                      {React.string(Domain.permitKindLabelRu(p.permit_kind) ++ " №" ++ p.permit_number)}
+                    </strong>
+                    <span className="badge"> {React.string(p.corridor)} </span>
+                  </div>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(
+                      p.issuer ++
+                      " • Действует до " ++
+                      p.expires_at ++
+                      switch p.shipment_code {
+                      | Some(sc) => " • Рейс " ++ sc
+                      | None => ""
+                      },
+                    )}
+                  </p>
+                </article>
+              )
+              ->React.array}
+            </div>
+          </div>
+
         | Archive =>
           <div>
             <form className="card row" onSubmit={e => {let _ = onSearchArchive(e, s)}}>
@@ -2015,6 +2719,8 @@ let make = () => {
                 <option value="contract"> {React.string("Договорные")} </option>
                 <option value="transport"> {React.string("Транспортные (CMR/ТТН)")} </option>
                 <option value="tax"> {React.string("Налоговые (АВР/ЭСФ)")} </option>
+                <option value="border"> {React.string("Пограничные (CarGoRuqsat)")} </option>
+                <option value="insurance"> {React.string("Страховые полисы")} </option>
                 <option value="verification"> {React.string("Проверка компании")} </option>
               </select>
               <button className="btn btn-primary" type_="submit">

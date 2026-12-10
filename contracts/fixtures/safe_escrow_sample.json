@@ -1,0 +1,14 @@
+{
+  "id": "safe-demo-0842",
+  "shipment_id": "019b04e8-7c10-7000-8000-000000000842",
+  "provider_name": "Kaspi / Halyk Escrow Partner KZ",
+  "provider_ref": "SAFE-GRZ-2026-0842",
+  "gross_amount_kzt": 880000,
+  "platform_fee_kzt": 18000,
+  "carrier_payout_kzt": 862000,
+  "prepayment_kzt": 150000,
+  "status": "reserved",
+  "loading_confirmed_at": "2026-12-09T18:20:00Z",
+  "delivery_confirmed_at": null,
+  "dispute_reason": null
+}

@@ -7,11 +7,14 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/string
+import gruz/adapters/cargoruqsat
 import gruz/adapters/doc_generator
 import gruz/adapters/eds_verifier
+import gruz/adapters/insurance_and_permits
 import gruz/auth/security
 import gruz/db/pg_repo.{type NewBidInput, type NewCargoInput, type NewTruckInput}
 import gruz/db/stage2_pg_repo.{type NewCrmLeadInput}
+import gruz/db/stage3_pg_repo
 import gruz/domain/bidding.{
   type CargoBid, type ShipmentReview, CargoBid, ShipmentReview,
 }
@@ -35,6 +38,12 @@ import gruz/domain/stage2.{
   type ArchiveEntry, type AuditEvent, type ChatMessage, type CrmActivity,
   type CrmLead, type UnifiedShipmentCard, ArchiveEntry, AuditEvent, ChatMessage,
   CrmActivity, CrmLead, UnifiedShipmentCard,
+}
+import gruz/domain/stage3.{
+  type BorderBooking, type BrokerRequest, type CustomsBroker, type GpsPing,
+  type InsurancePolicy, type IntlPermit, type SafeEscrow,
+  type ShipmentLogisticsBundle, BorderBooking, BrokerRequest, CustomsBroker,
+  GpsPing, InsurancePolicy, IntlPermit, SafeEscrow, ShipmentLogisticsBundle,
 }
 import gruz/domain/verification.{type VerificationStatus}
 import pog
@@ -94,6 +103,14 @@ pub type StoreState {
     audit_log: List(AuditEvent),
     crm_leads: List(CrmLead),
     crm_activities: List(CrmActivity),
+    border_bookings: List(BorderBooking),
+    customs_brokers: List(CustomsBroker),
+    broker_requests: List(BrokerRequest),
+    intl_permits: List(IntlPermit),
+    insurance_policies: List(InsurancePolicy),
+    gps_pings: List(GpsPing),
+    safe_escrows: Dict(String, SafeEscrow),
+    gps_share_tokens: Dict(String, String),
   )
 }
 
@@ -270,6 +287,77 @@ pub type Message {
     body: String,
     actor_name: String,
     reply: Subject(Result(CrmActivity, String)),
+  )
+  GetShipmentLogisticsBundle(
+    code: String,
+    reply: Subject(Result(ShipmentLogisticsBundle, String)),
+  )
+  CreateBorderBooking(
+    code: String,
+    org_id: String,
+    driver_id: String,
+    tractor_id: String,
+    checkpoint: String,
+    slot_at: String,
+    ticket_no: Option(String),
+    reply: Subject(Result(BorderBooking, String)),
+  )
+  ConfirmBorderTicket(
+    booking_id: String,
+    ticket_no: String,
+    reply: Subject(Result(BorderBooking, String)),
+  )
+  ListCustomsBrokers(corridor: String, reply: Subject(List(CustomsBroker)))
+  CreateBrokerRequest(
+    code: String,
+    broker_id: String,
+    requester_org_id: String,
+    notes: Option(String),
+    reply: Subject(Result(BrokerRequest, String)),
+  )
+  ListPermits(org_id: String, reply: Subject(List(IntlPermit)))
+  CreatePermit(
+    org_id: String,
+    shipment_code: Option(String),
+    permit_kind: String,
+    corridor: String,
+    permit_number: String,
+    issuer: String,
+    expires_at: String,
+    reply: Subject(Result(IntlPermit, String)),
+  )
+  CreateInsuranceQuote(
+    code: String,
+    org_id: String,
+    insurer_name: String,
+    coverage_type: String,
+    cargo_value_kzt: Int,
+    reply: Subject(Result(InsurancePolicy, String)),
+  )
+  ActivateInsurancePolicy(
+    policy_id: String,
+    reply: Subject(Result(InsurancePolicy, String)),
+  )
+  ToggleGpsSharing(
+    code: String,
+    enabled: Bool,
+    reply: Subject(Result(#(Bool, Option(String)), String)),
+  )
+  RecordGpsPing(
+    code: String,
+    lat: Float,
+    lng: Float,
+    speed_kmh: Float,
+    source: String,
+    location_label: String,
+    reply: Subject(Result(GpsPing, String)),
+  )
+  TransitionSafeEscrow(
+    code: String,
+    action: String,
+    prepayment_kzt: Int,
+    dispute_reason: Option(String),
+    reply: Subject(Result(SafeEscrow, String)),
   )
 }
 
@@ -637,6 +725,175 @@ pub fn add_crm_activity(
 ) -> Result(CrmActivity, String) {
   process.call(store, 5000, fn(reply) {
     AddCrmActivity(lead_id:, activity_kind:, body:, actor_name:, reply:)
+  })
+}
+
+pub fn get_shipment_logistics_bundle(
+  store: Store,
+  code: String,
+) -> Result(ShipmentLogisticsBundle, String) {
+  process.call(store, 5000, fn(reply) {
+    GetShipmentLogisticsBundle(code:, reply:)
+  })
+}
+
+pub fn create_border_booking(
+  store: Store,
+  code: String,
+  org_id: String,
+  driver_id: String,
+  tractor_id: String,
+  checkpoint: String,
+  slot_at: String,
+  ticket_no: Option(String),
+) -> Result(BorderBooking, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateBorderBooking(
+      code:,
+      org_id:,
+      driver_id:,
+      tractor_id:,
+      checkpoint:,
+      slot_at:,
+      ticket_no:,
+      reply:,
+    )
+  })
+}
+
+pub fn confirm_border_ticket(
+  store: Store,
+  booking_id: String,
+  ticket_no: String,
+) -> Result(BorderBooking, String) {
+  process.call(store, 5000, fn(reply) {
+    ConfirmBorderTicket(booking_id:, ticket_no:, reply:)
+  })
+}
+
+pub fn list_customs_brokers(
+  store: Store,
+  corridor: String,
+) -> List(CustomsBroker) {
+  process.call(store, 5000, fn(reply) { ListCustomsBrokers(corridor:, reply:) })
+}
+
+pub fn create_broker_request(
+  store: Store,
+  code: String,
+  broker_id: String,
+  requester_org_id: String,
+  notes: Option(String),
+) -> Result(BrokerRequest, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateBrokerRequest(code:, broker_id:, requester_org_id:, notes:, reply:)
+  })
+}
+
+pub fn list_permits(store: Store, org_id: String) -> List(IntlPermit) {
+  process.call(store, 5000, fn(reply) { ListPermits(org_id:, reply:) })
+}
+
+pub fn create_permit(
+  store: Store,
+  org_id: String,
+  shipment_code: Option(String),
+  permit_kind: String,
+  corridor: String,
+  permit_number: String,
+  issuer: String,
+  expires_at: String,
+) -> Result(IntlPermit, String) {
+  process.call(store, 5000, fn(reply) {
+    CreatePermit(
+      org_id:,
+      shipment_code:,
+      permit_kind:,
+      corridor:,
+      permit_number:,
+      issuer:,
+      expires_at:,
+      reply:,
+    )
+  })
+}
+
+pub fn create_insurance_quote(
+  store: Store,
+  code: String,
+  org_id: String,
+  insurer_name: String,
+  coverage_type: String,
+  cargo_value_kzt: Int,
+) -> Result(InsurancePolicy, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateInsuranceQuote(
+      code:,
+      org_id:,
+      insurer_name:,
+      coverage_type:,
+      cargo_value_kzt:,
+      reply:,
+    )
+  })
+}
+
+pub fn activate_insurance_policy(
+  store: Store,
+  policy_id: String,
+) -> Result(InsurancePolicy, String) {
+  process.call(store, 5000, fn(reply) {
+    ActivateInsurancePolicy(policy_id:, reply:)
+  })
+}
+
+pub fn toggle_gps_sharing(
+  store: Store,
+  code: String,
+  enabled: Bool,
+) -> Result(#(Bool, Option(String)), String) {
+  process.call(store, 5000, fn(reply) {
+    ToggleGpsSharing(code:, enabled:, reply:)
+  })
+}
+
+pub fn record_gps_ping(
+  store: Store,
+  code: String,
+  lat: Float,
+  lng: Float,
+  speed_kmh: Float,
+  source: String,
+  location_label: String,
+) -> Result(GpsPing, String) {
+  process.call(store, 5000, fn(reply) {
+    RecordGpsPing(
+      code:,
+      lat:,
+      lng:,
+      speed_kmh:,
+      source:,
+      location_label:,
+      reply:,
+    )
+  })
+}
+
+pub fn transition_safe_escrow(
+  store: Store,
+  code: String,
+  action: String,
+  prepayment_kzt: Int,
+  dispute_reason: Option(String),
+) -> Result(SafeEscrow, String) {
+  process.call(store, 5000, fn(reply) {
+    TransitionSafeEscrow(
+      code:,
+      action:,
+      prepayment_kzt:,
+      dispute_reason:,
+      reply:,
+    )
   })
 }
 
@@ -2215,6 +2472,740 @@ fn handle_message(
           actor.continue(next)
         }
       }
+
+    GetShipmentLogisticsBundle(code, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.get_shipment_logistics_bundle(conn, code),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let sid = meta.summary.id
+              let share_url = case
+                meta.summary.gps_sharing_enabled,
+                dict.get(state.gps_share_tokens, sid)
+              {
+                True, Ok(tok) -> Some("/track/" <> tok)
+                _, _ -> None
+              }
+              let bundle =
+                ShipmentLogisticsBundle(
+                  shipment_code: meta.summary.code,
+                  corridor: meta.corridor,
+                  gps_sharing_enabled: meta.summary.gps_sharing_enabled,
+                  gps_share_url: share_url,
+                  border_bookings: list.filter(state.border_bookings, fn(b) {
+                    b.shipment_id == sid
+                  }),
+                  broker_requests: list.filter(state.broker_requests, fn(r) {
+                    r.shipment_id == sid
+                  }),
+                  insurance_policies: list.filter(
+                    state.insurance_policies,
+                    fn(p) { p.shipment_id == sid },
+                  ),
+                  gps_pings: list.filter(state.gps_pings, fn(g) {
+                    g.shipment_id == sid
+                  }),
+                  safe_escrow: case dict.get(state.safe_escrows, sid) {
+                    Ok(e) -> Some(e)
+                    Error(Nil) -> None
+                  },
+                  required_permits: insurance_and_permits.required_permits_for_corridor(
+                    meta.corridor,
+                  ),
+                )
+              process.send(reply, Ok(bundle))
+              actor.continue(state)
+            }
+          }
+      }
+
+    CreateBorderBooking(
+      code,
+      org_id,
+      driver_id,
+      tractor_id,
+      checkpoint,
+      slot_at,
+      ticket_no,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.create_border_booking(
+              conn,
+              code,
+              org_id,
+              driver_id,
+              tractor_id,
+              checkpoint,
+              slot_at,
+              ticket_no,
+            ),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let drv =
+                list.find(state.drivers, fn(d) { d.id == driver_id })
+                |> option.from_result
+              let veh =
+                list.find(state.vehicles, fn(v) { v.id == tractor_id })
+                |> option.from_result
+              let #(drv_name, lic_exp, pass_exp) = case drv {
+                Some(d) -> #(
+                  d.full_name,
+                  d.license_expires_at,
+                  d.passport_expires_at,
+                )
+                None -> #("Серик Нурланов", "2029-05-14", Some("2031-11-20"))
+              }
+              let plate = case veh {
+                Some(v) -> v.plate_number
+                None -> "02 745 KZ 02"
+              }
+              case
+                cargoruqsat.prepare_booking(
+                  checkpoint,
+                  slot_at,
+                  lic_exp,
+                  pass_exp,
+                  plate,
+                )
+              {
+                Error(err) -> {
+                  process.send(reply, Error(err))
+                  actor.continue(state)
+                }
+                Ok(prefill) -> {
+                  let status = case ticket_no {
+                    Some(t) if t != "" -> "booked"
+                    _ -> "prepared"
+                  }
+                  let booking =
+                    BorderBooking(
+                      id: security.random_id("cgr"),
+                      shipment_id: meta.summary.id,
+                      shipment_code: meta.summary.code,
+                      driver_name: drv_name,
+                      tractor_plate: plate,
+                      checkpoint:,
+                      slot_at:,
+                      integration_mode: prefill.integration_mode,
+                      handoff_url: Some(prefill.handoff_url),
+                      external_ticket_no: ticket_no,
+                      status:,
+                      disclaimer: prefill.disclaimer,
+                    )
+                  let audit =
+                    AuditEvent(
+                      id: list.length(state.audit_log) + 1,
+                      shipment_id: meta.summary.id,
+                      actor_label: "CarGoRuqsat",
+                      event_type: "border_queue_prepared",
+                      summary: "Подготовлена очередь CarGoRuqsat: "
+                        <> checkpoint,
+                      created_at: "2026-12-10T17:10:00Z",
+                    )
+                  let next =
+                    StoreState(
+                      ..state,
+                      border_bookings: [booking, ..state.border_bookings],
+                      audit_log: [audit, ..state.audit_log],
+                    )
+                  process.send(reply, Ok(booking))
+                  actor.continue(next)
+                }
+              }
+            }
+          }
+      }
+
+    ConfirmBorderTicket(booking_id, ticket_no, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.confirm_border_ticket(conn, booking_id, ticket_no),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.border_bookings, fn(b) { b.id == booking_id }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Бронирование CarGoRuqsat не найдено"))
+              actor.continue(state)
+            }
+            Ok(b) -> {
+              let clean = string.trim(ticket_no)
+              let updated =
+                BorderBooking(
+                  ..b,
+                  external_ticket_no: Some(clean),
+                  status: "booked",
+                )
+              let next_bookings =
+                list.map(state.border_bookings, fn(item) {
+                  case item.id == booking_id {
+                    True -> updated
+                    False -> item
+                  }
+                })
+              let doc =
+                DocumentRecord(
+                  id: security.random_id("doc"),
+                  organization_id: "org-demo-carrier",
+                  category: "border",
+                  doc_type: "cargoruqsat_ticket",
+                  title: "Талон CarGoRuqsat №"
+                    <> clean
+                    <> " ("
+                    <> b.checkpoint
+                    <> ")",
+                  s3_bucket: "gruz-legal-archive-5y",
+                  s3_key: "shipments/"
+                    <> b.shipment_code
+                    <> "/border/"
+                    <> clean
+                    <> ".pdf",
+                  mime_type: "application/pdf",
+                  eds_signed: False,
+                  expires_at: None,
+                  retention_until: "2031-12-10",
+                  legal_hold: False,
+                )
+              let prev_ids = case dict.get(state.shipment_docs, b.shipment_id) {
+                Ok(ids) -> ids
+                Error(Nil) -> []
+              }
+              let audit =
+                AuditEvent(
+                  id: list.length(state.audit_log) + 1,
+                  shipment_id: b.shipment_id,
+                  actor_label: "CarGoRuqsat",
+                  event_type: "border_ticket_attached",
+                  summary: "Прикреплён талон CarGoRuqsat №" <> clean,
+                  created_at: "2026-12-10T17:12:00Z",
+                )
+              let next =
+                StoreState(
+                  ..state,
+                  border_bookings: next_bookings,
+                  documents: [doc, ..state.documents],
+                  shipment_docs: dict.insert(
+                    state.shipment_docs,
+                    b.shipment_id,
+                    [doc.id, ..prev_ids],
+                  ),
+                  audit_log: [audit, ..state.audit_log],
+                )
+              process.send(reply, Ok(updated))
+              actor.continue(next)
+            }
+          }
+      }
+
+    ListCustomsBrokers(corridor, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.list_customs_brokers(conn, corridor),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let clean = string.uppercase(string.trim(corridor))
+          let items = case clean == "" || clean == "ALL" {
+            True -> state.customs_brokers
+            False ->
+              list.filter(state.customs_brokers, fn(b) {
+                list.contains(b.corridors, clean)
+              })
+          }
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    CreateBrokerRequest(code, broker_id, requester_org_id, notes, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.create_broker_request(
+              conn,
+              code,
+              broker_id,
+              requester_org_id,
+              notes,
+            ),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case
+            list.find(state.shipments, fn(m) { m.summary.code == code }),
+            list.find(state.customs_brokers, fn(b) { b.id == broker_id })
+          {
+            Ok(meta), Ok(broker) -> {
+              let req =
+                BrokerRequest(
+                  id: security.random_id("brk"),
+                  shipment_id: meta.summary.id,
+                  broker_id: broker.id,
+                  broker_name: broker.company_name,
+                  corridor: meta.corridor,
+                  notes:,
+                  status: "requested",
+                  created_at: "2026-12-10T17:15:00Z",
+                )
+              let audit =
+                AuditEvent(
+                  id: list.length(state.audit_log) + 1,
+                  shipment_id: meta.summary.id,
+                  actor_label: "Таможня",
+                  event_type: "broker_requested",
+                  summary: "Запрос таможенному брокеру: " <> broker.company_name,
+                  created_at: "2026-12-10T17:15:00Z",
+                )
+              let next =
+                StoreState(
+                  ..state,
+                  broker_requests: [req, ..state.broker_requests],
+                  audit_log: [audit, ..state.audit_log],
+                )
+              process.send(reply, Ok(req))
+              actor.continue(next)
+            }
+            _, _ -> {
+              process.send(reply, Error("Рейс или таможенный брокер не найден"))
+              actor.continue(state)
+            }
+          }
+      }
+
+    ListPermits(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage3_pg_repo.list_permits(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.intl_permits, fn(p) {
+              p.organization_id == org_id
+            })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    CreatePermit(
+      org_id,
+      shipment_code,
+      permit_kind,
+      corridor,
+      permit_number,
+      issuer,
+      expires_at,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.create_permit(
+              conn,
+              org_id,
+              shipment_code,
+              permit_kind,
+              corridor,
+              permit_number,
+              issuer,
+              expires_at,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let p =
+            IntlPermit(
+              id: security.random_id("prm"),
+              organization_id: org_id,
+              shipment_code:,
+              permit_kind:,
+              corridor:,
+              permit_number:,
+              issuer:,
+              expires_at:,
+              status: "active",
+            )
+          let next =
+            StoreState(..state, intl_permits: [p, ..state.intl_permits])
+          process.send(reply, Ok(p))
+          actor.continue(next)
+        }
+      }
+
+    CreateInsuranceQuote(
+      code,
+      org_id,
+      insurer_name,
+      coverage_type,
+      cargo_value_kzt,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.create_insurance_quote(
+              conn,
+              code,
+              org_id,
+              insurer_name,
+              coverage_type,
+              cargo_value_kzt,
+            ),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case
+            list.find(state.shipments, fn(m) { m.summary.code == code }),
+            insurance_and_permits.calculate_quote(
+              insurer_name,
+              coverage_type,
+              cargo_value_kzt,
+            )
+          {
+            Ok(meta), Ok(q) -> {
+              let pol =
+                InsurancePolicy(
+                  id: security.random_id("ins"),
+                  shipment_id: meta.summary.id,
+                  insurer_name: q.insurer_name,
+                  coverage_type: q.coverage_type,
+                  cargo_value_kzt: q.cargo_value_kzt,
+                  premium_kzt: q.premium_kzt,
+                  status: "quoted",
+                  policy_number: None,
+                  valid_until: None,
+                  legal_disclaimer: q.legal_disclaimer,
+                )
+              let next =
+                StoreState(..state, insurance_policies: [
+                  pol,
+                  ..state.insurance_policies
+                ])
+              process.send(reply, Ok(pol))
+              actor.continue(next)
+            }
+            _, Error(e) -> {
+              process.send(reply, Error(e))
+              actor.continue(state)
+            }
+            Error(Nil), _ -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+          }
+      }
+
+    ActivateInsurancePolicy(policy_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.activate_insurance_policy(conn, policy_id),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case
+            list.find(state.insurance_policies, fn(p) { p.id == policy_id })
+          {
+            Error(Nil) -> {
+              process.send(reply, Error("Заявка на страхование не найдена"))
+              actor.continue(state)
+            }
+            Ok(pol) -> {
+              let pol_no =
+                "POL-KZ-2026-"
+                <> string.uppercase(string.slice(security.random_id(""), 1, 6))
+              let active =
+                InsurancePolicy(
+                  ..pol,
+                  status: "active_policy",
+                  policy_number: Some(pol_no),
+                  valid_until: Some("2027-01-10"),
+                )
+              let next_pols =
+                list.map(state.insurance_policies, fn(item) {
+                  case item.id == policy_id {
+                    True -> active
+                    False -> item
+                  }
+                })
+              let doc =
+                DocumentRecord(
+                  id: security.random_id("doc"),
+                  organization_id: "org-demo-carrier",
+                  category: "insurance",
+                  doc_type: "cargo_insurance_policy",
+                  title: "Страховой полис №"
+                    <> pol_no
+                    <> " ("
+                    <> pol.insurer_name
+                    <> ")",
+                  s3_bucket: "gruz-legal-archive-5y",
+                  s3_key: "shipments/"
+                    <> pol.shipment_id
+                    <> "/insurance/"
+                    <> pol_no
+                    <> ".pdf",
+                  mime_type: "application/pdf",
+                  eds_signed: True,
+                  expires_at: Some("2027-01-10"),
+                  retention_until: "2031-12-10",
+                  legal_hold: False,
+                )
+              let prev_ids = case
+                dict.get(state.shipment_docs, pol.shipment_id)
+              {
+                Ok(ids) -> ids
+                Error(Nil) -> []
+              }
+              let audit =
+                AuditEvent(
+                  id: list.length(state.audit_log) + 1,
+                  shipment_id: pol.shipment_id,
+                  actor_label: pol.insurer_name,
+                  event_type: "insurance_policy_issued",
+                  summary: "Выпущен страховой полис №" <> pol_no,
+                  created_at: "2026-12-10T17:18:00Z",
+                )
+              let next =
+                StoreState(
+                  ..state,
+                  insurance_policies: next_pols,
+                  documents: [doc, ..state.documents],
+                  shipment_docs: dict.insert(
+                    state.shipment_docs,
+                    pol.shipment_id,
+                    [doc.id, ..prev_ids],
+                  ),
+                  audit_log: [audit, ..state.audit_log],
+                )
+              process.send(reply, Ok(active))
+              actor.continue(next)
+            }
+          }
+      }
+
+    ToggleGpsSharing(code, enabled, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.toggle_gps_sharing(conn, code, enabled),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let next_ships =
+                list.map(state.shipments, fn(m) {
+                  case m.summary.code == code {
+                    True ->
+                      MemShipmentMeta(
+                        ..m,
+                        summary: ShipmentSummary(
+                          ..m.summary,
+                          gps_sharing_enabled: enabled,
+                        ),
+                      )
+                    False -> m
+                  }
+                })
+              let #(next_tokens, url) = case enabled {
+                True -> {
+                  let tok = security.random_id("gps")
+                  #(
+                    dict.insert(state.gps_share_tokens, meta.summary.id, tok),
+                    Some("/track/" <> tok),
+                  )
+                }
+                False -> #(
+                  dict.delete(state.gps_share_tokens, meta.summary.id),
+                  None,
+                )
+              }
+              process.send(reply, Ok(#(enabled, url)))
+              actor.continue(
+                StoreState(
+                  ..state,
+                  shipments: next_ships,
+                  gps_share_tokens: next_tokens,
+                ),
+              )
+            }
+          }
+      }
+
+    RecordGpsPing(code, lat, lng, speed_kmh, source, location_label, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.record_gps_ping(
+              conn,
+              code,
+              lat,
+              lng,
+              speed_kmh,
+              source,
+              location_label,
+            ),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let ping =
+                GpsPing(
+                  id: list.length(state.gps_pings) + 1,
+                  shipment_id: meta.summary.id,
+                  lat:,
+                  lng:,
+                  speed_kmh:,
+                  source:,
+                  location_label:,
+                  recorded_at: "2026-12-10T17:20:00Z",
+                )
+              let next =
+                StoreState(..state, gps_pings: [ping, ..state.gps_pings])
+              process.send(reply, Ok(ping))
+              actor.continue(next)
+            }
+          }
+      }
+
+    TransitionSafeEscrow(code, action, prepayment_kzt, dispute_reason, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage3_pg_repo.transition_safe_escrow(
+              conn,
+              code,
+              action,
+              prepayment_kzt,
+              dispute_reason,
+            ),
+          )
+          actor.continue(state)
+        }
+        None ->
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let sid = meta.summary.id
+              let current = case dict.get(state.safe_escrows, sid) {
+                Ok(e) -> e
+                Error(Nil) ->
+                  SafeEscrow(
+                    id: security.random_id("safe"),
+                    shipment_id: sid,
+                    provider_name: "Kaspi / Halyk Escrow Partner KZ",
+                    provider_ref: Some("SAFE-" <> meta.summary.code),
+                    gross_amount_kzt: meta.summary.agreed_price_kzt,
+                    platform_fee_kzt: meta.summary.platform_fee_kzt,
+                    carrier_payout_kzt: meta.summary.carrier_payout_kzt,
+                    prepayment_kzt:,
+                    status: "pending_deposit",
+                    loading_confirmed_at: None,
+                    delivery_confirmed_at: None,
+                    dispute_reason: None,
+                  )
+              }
+              let updated = case action {
+                "reserve" ->
+                  SafeEscrow(..current, status: "reserved", prepayment_kzt:)
+                "confirm_loading" ->
+                  SafeEscrow(
+                    ..current,
+                    loading_confirmed_at: Some("2026-12-10T17:22:00Z"),
+                  )
+                "confirm_delivery_and_release" ->
+                  SafeEscrow(
+                    ..current,
+                    delivery_confirmed_at: Some("2026-12-10T17:25:00Z"),
+                    status: "released",
+                  )
+                "dispute" ->
+                  SafeEscrow(
+                    ..current,
+                    status: "disputed",
+                    dispute_reason: Some(option.unwrap(
+                      dispute_reason,
+                      "Претензия по срокам/сохранности",
+                    )),
+                  )
+                _ -> current
+              }
+              let audit =
+                AuditEvent(
+                  id: list.length(state.audit_log) + 1,
+                  shipment_id: sid,
+                  actor_label: "SAFE Escrow",
+                  event_type: "safe_" <> action,
+                  summary: "SAFE-расчёт: статус «" <> updated.status <> "»",
+                  created_at: "2026-12-10T17:25:00Z",
+                )
+              let next =
+                StoreState(
+                  ..state,
+                  safe_escrows: dict.insert(state.safe_escrows, sid, updated),
+                  audit_log: [audit, ..state.audit_log],
+                )
+              process.send(reply, Ok(updated))
+              actor.continue(next)
+            }
+          }
+      }
   }
 }
 
@@ -2584,6 +3575,128 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
       created_at: "2026-12-09T14:30:00Z",
     )
 
+  let demo_brokers = [
+    CustomsBroker(
+      id: "brk-demo-khorgos",
+      company_name: "ТОО «Хоргос Брокер Сервис»",
+      bin_iin: "140540018291",
+      contact_phone: "+77273112201",
+      email: Some("broker@khorgos-service.kz"),
+      checkpoints: ["ПП «Нур Жолы» — Хоргос", "ПП «Достык» — Алашанькоу"],
+      corridors: ["KZ-CN", "CN-KZ"],
+      specializations: ["Импорт из КНР", "Транзит ЕАЭС", "Оформление ДТ и СНТ"],
+      experience_years: 11,
+      license_ref: "Реестр таможенных представителей КГД МФ РК №0148-Т",
+      rating_avg: 4.92,
+      reviews_count: 84,
+      base_fee_kzt: Some(85_000),
+      verified: True,
+    ),
+    CustomsBroker(
+      id: "brk-demo-eurasia",
+      company_name: "ТОО «Евразия Таможня Консалт»",
+      bin_iin: "110940004712",
+      contact_phone: "+77172445510",
+      email: Some("ops@eurasia-customs.kz"),
+      checkpoints: ["ПП «Жайсан»", "ПП «Кайрак»", "ПП «Бахты» — Покиту"],
+      corridors: ["KZ-RU", "RU-KZ", "KZ-EU"],
+      specializations: [
+        "Сборные и промышленные грузы",
+        "ADR / опасные грузы",
+        "Негабаритные разрешения",
+      ],
+      experience_years: 14,
+      license_ref: "Реестр таможенных представителей КГД МФ РК №0092-Т",
+      rating_avg: 4.86,
+      reviews_count: 62,
+      base_fee_kzt: Some(65_000),
+      verified: True,
+    ),
+    CustomsBroker(
+      id: "brk-demo-silkroad",
+      company_name: "ТОО «Шелковый Путь Декларант»",
+      bin_iin: "160340029104",
+      contact_phone: "+77252991140",
+      email: Some("info@silkroad-decl.kz"),
+      checkpoints: [
+        "ПП «Жибек Жолы»",
+        "ПП «Кордай»",
+        "ПП «Нур Жолы» — Хоргос",
+      ],
+      corridors: ["KZ-UZ", "KZ-KG", "KZ-CN"],
+      specializations: [
+        "Скоропортящиеся грузы (рефрижератор)",
+        "Фитосанитарный и ветконтроль",
+        "TIR / CMR",
+      ],
+      experience_years: 9,
+      license_ref: "Реестр таможенных представителей КГД МФ РК №0215-Т",
+      rating_avg: 4.89,
+      reviews_count: 51,
+      base_fee_kzt: Some(55_000),
+      verified: True,
+    ),
+  ]
+
+  let demo_booking =
+    BorderBooking(
+      id: "cgr-demo-0842",
+      shipment_id: "019b04e8-7c10-7000-8000-000000000842",
+      shipment_code: "GRZ-2026-0842",
+      driver_name: "Серик Нурланов",
+      tractor_plate: "02 745 KZ 02",
+      checkpoint: "ПП «Нур Жолы» — Хоргос",
+      slot_at: "2026-12-11T08:30:00Z",
+      integration_mode: "handoff_prefill",
+      handoff_url: Some(
+        "https://cgr.qoldau.kz/ru/queue/new?plate=02%20745%20KZ%2002&date=2026-12-11",
+      ),
+      external_ticket_no: Some("CGR-KZ-2026-1211-8841"),
+      status: "booked",
+      disclaimer: cargoruqsat.kz_cn_disclaimer,
+    )
+
+  let demo_permit =
+    IntlPermit(
+      id: "prm-demo-1",
+      organization_id: org_id,
+      shipment_code: Some("GRZ-2026-0842"),
+      permit_kind: "dozvol_bilateral",
+      corridor: "KZ-CN",
+      permit_number: "DOZ-KZ-CN-2026-04192",
+      issuer: "Комитет транспорта МИИР РК",
+      expires_at: "2026-12-31",
+      status: "active",
+    )
+
+  let demo_ping =
+    GpsPing(
+      id: 1,
+      shipment_id: "019b04e8-7c10-7000-8000-000000000842",
+      lat: 44.1422,
+      lng: 80.3881,
+      speed_kmh: 0.0,
+      source: "driver_app",
+      location_label: "ПП «Нур Жолы» — Хоргос (зона ожидания CarGoRuqsat)",
+      recorded_at: "2026-12-10T10:15:00Z",
+    )
+
+  let demo_escrow =
+    SafeEscrow(
+      id: "safe-demo-0842",
+      shipment_id: "019b04e8-7c10-7000-8000-000000000842",
+      provider_name: "Kaspi / Halyk Escrow Partner KZ",
+      provider_ref: Some("SAFE-GRZ-2026-0842"),
+      gross_amount_kzt: 880_000,
+      platform_fee_kzt: 18_000,
+      carrier_payout_kzt: 862_000,
+      prepayment_kzt: 150_000,
+      status: "reserved",
+      loading_confirmed_at: Some("2026-12-09T18:20:00Z"),
+      delivery_confirmed_at: None,
+      dispute_reason: None,
+    )
+
   StoreState(
     pg: pg,
     orgs: dict.from_list([#(org_id, demo_org)]),
@@ -2610,5 +3723,17 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     audit_log: [demo_audit],
     crm_leads: [demo_lead],
     crm_activities: [demo_crm_act],
+    border_bookings: [demo_booking],
+    customs_brokers: demo_brokers,
+    broker_requests: [],
+    intl_permits: [demo_permit],
+    insurance_policies: [],
+    gps_pings: [demo_ping],
+    safe_escrows: dict.from_list([
+      #("019b04e8-7c10-7000-8000-000000000842", demo_escrow),
+    ]),
+    gps_share_tokens: dict.from_list([
+      #("019b04e8-7c10-7000-8000-000000000842", "trk-demo-0842"),
+    ]),
   )
 }

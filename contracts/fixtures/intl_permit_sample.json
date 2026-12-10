@@ -1,0 +1,11 @@
+{
+  "id": "prm-demo-1",
+  "organization_id": "org-demo-carrier",
+  "shipment_code": "GRZ-2026-0842",
+  "permit_kind": "dozvol_bilateral",
+  "corridor": "KZ-CN",
+  "permit_number": "DOZ-KZ-CN-2026-04192",
+  "issuer": "Комитет транспорта МИИР РК",
+  "expires_at": "2026-12-31",
+  "status": "active"
+}

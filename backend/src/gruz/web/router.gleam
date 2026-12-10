@@ -3,6 +3,7 @@
 import gleam/dynamic/decode
 import gleam/float
 import gleam/http
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -24,6 +25,7 @@ import gruz/domain/organization.{AuthSession}
 import gruz/domain/settlement
 import gruz/domain/shipment.{ShipmentSummary}
 import gruz/domain/stage2
+import gruz/domain/stage3
 import gruz/domain/verification
 import gruz/web/seo
 import gruz/web/ws_hub.{type WsHub}
@@ -137,6 +139,28 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
 
     // SEO SSR Corridor Pages (Spec 23.4)
     http.Get, ["routes"] -> seo_corridor_page("kz", ctx)
+    http.Get, ["api", "v1", "shipments", code, "logistics"] ->
+      get_shipment_logistics_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "border"] ->
+      create_border_booking_handler(req, ctx, code)
+    http.Post, ["api", "v1", "border", booking_id, "ticket"] ->
+      confirm_border_ticket_handler(req, ctx, booking_id)
+    http.Get, ["api", "v1", "brokers"] -> list_brokers_handler(req, ctx)
+    http.Post, ["api", "v1", "shipments", code, "broker-requests"] ->
+      create_broker_request_handler(req, ctx, code)
+    http.Get, ["api", "v1", "permits"] -> list_permits_handler(req, ctx)
+    http.Post, ["api", "v1", "permits"] -> create_permit_handler(req, ctx)
+    http.Post, ["api", "v1", "shipments", code, "insurance", "quote"] ->
+      create_insurance_quote_handler(req, ctx, code)
+    http.Post, ["api", "v1", "insurance", policy_id, "activate"] ->
+      activate_insurance_policy_handler(req, ctx, policy_id)
+    http.Post, ["api", "v1", "shipments", code, "gps", "sharing"] ->
+      toggle_gps_sharing_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "gps", "ping"] ->
+      record_gps_ping_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "safe"] ->
+      transition_safe_escrow_handler(req, ctx, code)
+
     http.Get, ["routes", corridor] -> seo_corridor_page(corridor, ctx)
 
     _, _ -> wisp.not_found()
@@ -1691,6 +1715,448 @@ fn add_crm_activity_handler(
           |> wisp.json_response(201)
       }
     }
+  }
+}
+
+fn get_shipment_logistics_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  case store.get_shipment_logistics_bundle(ctx.store, code) {
+    Error(msg) -> error_json(404, msg)
+    Ok(bundle) ->
+      bundle
+      |> stage3.shipment_logistics_bundle_to_json
+      |> json.to_string
+      |> wisp.json_response(200)
+  }
+}
+
+fn create_border_booking_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use driver_id <- decode.optional_field(
+      "driver_id",
+      "drv-demo-1",
+      decode.string,
+    )
+    use tractor_id <- decode.optional_field(
+      "tractor_id",
+      "veh-demo-1",
+      decode.string,
+    )
+    use checkpoint <- decode.field("checkpoint", decode.string)
+    use slot_at <- decode.field("slot_at", decode.string)
+    use ticket_no <- decode.optional_field(
+      "external_ticket_no",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(driver_id, tractor_id, checkpoint, slot_at, ticket_no))
+  }
+  case json.parse(body, decoder) {
+    Error(_) ->
+      error_json(400, "Укажите checkpoint и slot_at (YYYY-MM-DDTHH:MM:SSZ)")
+    Ok(#(driver_id, tractor_id, checkpoint, slot_at, ticket_no)) ->
+      case
+        store.create_border_booking(
+          ctx.store,
+          code,
+          claims.org_id,
+          driver_id,
+          tractor_id,
+          checkpoint,
+          slot_at,
+          ticket_no,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: claims.org_id,
+              kind: "border_queue",
+              title: "CarGoRuqsat: " <> created.checkpoint,
+              body: "Подготовлена очередь для рейса " <> code,
+              entity_id: Some(code),
+              created_at: "2026-12-10T17:10:00Z",
+            ),
+          )
+          created
+          |> stage3.border_booking_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+  }
+}
+
+fn confirm_border_ticket_handler(
+  req: Request,
+  ctx: Context,
+  booking_id: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use ticket_no <- decode.field("external_ticket_no", decode.string)
+    decode.success(ticket_no)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите external_ticket_no")
+    Ok(ticket_no) ->
+      case store.confirm_border_ticket(ctx.store, booking_id, ticket_no) {
+        Error(msg) -> error_json(422, msg)
+        Ok(updated) ->
+          updated
+          |> stage3.border_booking_to_json
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+  }
+}
+
+fn list_brokers_handler(req: Request, ctx: Context) -> Response {
+  let corridor =
+    wisp.get_query(req)
+    |> list.find(fn(p) { p.0 == "corridor" })
+    |> result.map(fn(p) { p.1 })
+    |> result.unwrap("ALL")
+  let items = store.list_customs_brokers(ctx.store, corridor)
+  json.object([#("items", json.array(items, stage3.customs_broker_to_json))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn create_broker_request_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use broker_id <- decode.field("broker_id", decode.string)
+    use notes <- decode.optional_field(
+      "notes",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(broker_id, notes))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите broker_id")
+    Ok(#(broker_id, notes)) ->
+      case
+        store.create_broker_request(
+          ctx.store,
+          code,
+          broker_id,
+          claims.org_id,
+          notes,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) ->
+          created
+          |> stage3.broker_request_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+  }
+}
+
+fn list_permits_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_permits(ctx.store, claims.org_id)
+  json.object([#("items", json.array(items, stage3.intl_permit_to_json))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn create_permit_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use shipment_code <- decode.optional_field(
+      "shipment_code",
+      None,
+      decode.optional(decode.string),
+    )
+    use permit_kind <- decode.field("permit_kind", decode.string)
+    use corridor <- decode.field("corridor", decode.string)
+    use permit_number <- decode.field("permit_number", decode.string)
+    use issuer <- decode.optional_field(
+      "issuer",
+      "Комитет транспорта МИИР РК",
+      decode.string,
+    )
+    use expires_at <- decode.field("expires_at", decode.string)
+    decode.success(#(
+      shipment_code,
+      permit_kind,
+      corridor,
+      permit_number,
+      issuer,
+      expires_at,
+    ))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные дозвола / разрешения")
+    Ok(#(
+      shipment_code,
+      permit_kind,
+      corridor,
+      permit_number,
+      issuer,
+      expires_at,
+    )) ->
+      case
+        store.create_permit(
+          ctx.store,
+          claims.org_id,
+          shipment_code,
+          permit_kind,
+          corridor,
+          permit_number,
+          issuer,
+          expires_at,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) ->
+          created
+          |> stage3.intl_permit_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+  }
+}
+
+fn create_insurance_quote_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use insurer_name <- decode.optional_field(
+      "insurer_name",
+      "АО «Евразия»",
+      decode.string,
+    )
+    use coverage_type <- decode.optional_field(
+      "coverage_type",
+      "all_risks",
+      decode.string,
+    )
+    use cargo_value_kzt <- decode.field("cargo_value_kzt", decode.int)
+    decode.success(#(insurer_name, coverage_type, cargo_value_kzt))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите cargo_value_kzt")
+    Ok(#(insurer_name, coverage_type, cargo_value_kzt)) ->
+      case
+        store.create_insurance_quote(
+          ctx.store,
+          code,
+          claims.org_id,
+          insurer_name,
+          coverage_type,
+          cargo_value_kzt,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(pol) ->
+          pol
+          |> stage3.insurance_policy_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+  }
+}
+
+fn activate_insurance_policy_handler(
+  req: Request,
+  ctx: Context,
+  policy_id: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  case store.activate_insurance_policy(ctx.store, policy_id) {
+    Error(msg) -> error_json(404, msg)
+    Ok(pol) -> {
+      ws_hub.publish(
+        ctx.hub,
+        PlatformNotification(
+          id: security.random_id("ntf"),
+          org_id: claims.org_id,
+          kind: "insurance_policy",
+          title: "Страховой полис оформлен",
+          body: pol.insurer_name
+            <> " • №"
+            <> option.unwrap(pol.policy_number, ""),
+          entity_id: Some(pol.shipment_id),
+          created_at: "2026-12-10T17:18:00Z",
+        ),
+      )
+      pol
+      |> stage3.insurance_policy_to_json
+      |> json.to_string
+      |> wisp.json_response(200)
+    }
+  }
+}
+
+fn toggle_gps_sharing_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use enabled <- decode.field("enabled", decode.bool)
+    decode.success(enabled)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите enabled (true/false)")
+    Ok(enabled) ->
+      case store.toggle_gps_sharing(ctx.store, code, enabled) {
+        Error(msg) -> error_json(404, msg)
+        Ok(#(on, url)) ->
+          json.object([
+            #("gps_sharing_enabled", json.bool(on)),
+            #("gps_share_url", json.nullable(url, json.string)),
+          ])
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+  }
+}
+
+fn json_number_decoder() -> decode.Decoder(Float) {
+  decode.one_of(decode.float, [decode.int |> decode.map(int.to_float)])
+}
+
+fn record_gps_ping_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use lat <- decode.field("lat", json_number_decoder())
+    use lng <- decode.field("lng", json_number_decoder())
+    use speed_kmh <- decode.optional_field(
+      "speed_kmh",
+      62.0,
+      json_number_decoder(),
+    )
+    use source <- decode.optional_field("source", "driver_app", decode.string)
+    use location_label <- decode.field("location_label", decode.string)
+    decode.success(#(lat, lng, speed_kmh, source, location_label))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите lat, lng и location_label")
+    Ok(#(lat, lng, speed_kmh, source, location_label)) ->
+      case
+        store.record_gps_ping(
+          ctx.store,
+          code,
+          lat,
+          lng,
+          speed_kmh,
+          source,
+          location_label,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(ping) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: claims.org_id,
+              kind: "gps_ping",
+              title: "GPS рейса " <> code,
+              body: location_label,
+              entity_id: Some(code),
+              created_at: ping.recorded_at,
+            ),
+          )
+          ping
+          |> stage3.gps_ping_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+  }
+}
+
+fn transition_safe_escrow_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use action <- decode.field("action", decode.string)
+    use prepayment_kzt <- decode.optional_field("prepayment_kzt", 0, decode.int)
+    use dispute_reason <- decode.optional_field(
+      "dispute_reason",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(action, prepayment_kzt, dispute_reason))
+  }
+  case json.parse(body, decoder) {
+    Error(_) ->
+      error_json(
+        400,
+        "Укажите action (reserve, confirm_loading, confirm_delivery_and_release, dispute)",
+      )
+    Ok(#(action, prepayment_kzt, dispute_reason)) ->
+      case
+        store.transition_safe_escrow(
+          ctx.store,
+          code,
+          action,
+          prepayment_kzt,
+          dispute_reason,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(escrow) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: claims.org_id,
+              kind: "safe_escrow",
+              title: "SAFE-сделка " <> code,
+              body: "Статус расчёта: " <> escrow.status,
+              entity_id: Some(code),
+              created_at: "2026-12-10T17:25:00Z",
+            ),
+          )
+          escrow
+          |> stage3.safe_escrow_to_json
+          |> json.to_string
+          |> wisp.json_response(200)
+        }
+      }
   }
 }
 

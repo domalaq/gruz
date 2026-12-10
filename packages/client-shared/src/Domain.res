@@ -304,6 +304,134 @@ type crmActivity = {
   created_at: string,
 }
 
+type borderBooking = {
+  id: string,
+  shipment_id: string,
+  shipment_code: string,
+  driver_name: string,
+  tractor_plate: string,
+  checkpoint: string,
+  slot_at: string,
+  integration_mode: string,
+  handoff_url: option<string>,
+  external_ticket_no: option<string>,
+  status: string,
+  disclaimer: string,
+}
+
+type customsBroker = {
+  id: string,
+  company_name: string,
+  bin_iin: string,
+  contact_phone: string,
+  email: option<string>,
+  checkpoints: array<string>,
+  corridors: array<string>,
+  specializations: array<string>,
+  experience_years: int,
+  license_ref: string,
+  rating_avg: float,
+  reviews_count: int,
+  base_fee_kzt: option<int>,
+  verified: bool,
+}
+
+type brokerRequest = {
+  id: string,
+  shipment_id: string,
+  broker_id: string,
+  broker_name: string,
+  corridor: string,
+  notes: option<string>,
+  status: string,
+  created_at: string,
+}
+
+type intlPermit = {
+  id: string,
+  organization_id: string,
+  shipment_code: option<string>,
+  permit_kind: string,
+  corridor: string,
+  permit_number: string,
+  issuer: string,
+  expires_at: string,
+  status: string,
+}
+
+type insurancePolicy = {
+  id: string,
+  shipment_id: string,
+  insurer_name: string,
+  coverage_type: string,
+  cargo_value_kzt: int,
+  premium_kzt: int,
+  status: string,
+  policy_number: option<string>,
+  valid_until: option<string>,
+  legal_disclaimer: string,
+}
+
+type gpsPing = {
+  id: int,
+  shipment_id: string,
+  lat: float,
+  lng: float,
+  speed_kmh: float,
+  source: string,
+  location_label: string,
+  recorded_at: string,
+}
+
+type safeEscrow = {
+  id: string,
+  shipment_id: string,
+  provider_name: string,
+  provider_ref: option<string>,
+  gross_amount_kzt: int,
+  platform_fee_kzt: int,
+  carrier_payout_kzt: int,
+  prepayment_kzt: int,
+  status: string,
+  loading_confirmed_at: option<string>,
+  delivery_confirmed_at: option<string>,
+  dispute_reason: option<string>,
+}
+
+type shipmentLogisticsBundle = {
+  shipment_code: string,
+  corridor: string,
+  gps_sharing_enabled: bool,
+  gps_share_url: option<string>,
+  border_bookings: array<borderBooking>,
+  broker_requests: array<brokerRequest>,
+  insurance_policies: array<insurancePolicy>,
+  gps_pings: array<gpsPing>,
+  safe_escrow: option<safeEscrow>,
+  required_permits: array<string>,
+}
+
+let permitKindLabelRu = (kind: string): string =>
+  switch kind {
+  | "dozvol_bilateral" => "Двусторонний дозвол"
+  | "dozvol_transit" => "Транзитный дозвол"
+  | "oversize_special" => "Спецразрешение (негабарит)"
+  | "adr_dangerous" => "Разрешение ADR (опасный груз)"
+  | "tir_carnet" => "Книжка МДП (TIR Carnet)"
+  | "cmr_intl" => "Допуск к международным CMR"
+  | other => other
+  }
+
+let escrowStatusLabelRu = (st: string): string =>
+  switch st {
+  | "pending_deposit" => "Ожидает резервирования"
+  | "reserved" => "Средства зарезервированы (Эскроу)"
+  | "released" => "Выплачено перевозчику"
+  | "disputed" => "Открыта претензия / спор"
+  | "refunded" => "Возврат заказчику"
+  | other => other
+  }
+
 let roleLabelRu = (role: organizationRole): string =>
   switch role {
   | DirectShipper => "Прямой грузовладелец"

@@ -1,0 +1,16 @@
+{
+  "id": "brk-demo-khorgos",
+  "company_name": "ТОО «Хоргос Брокер Сервис»",
+  "bin_iin": "140540018291",
+  "contact_phone": "+77273112201",
+  "email": "broker@khorgos-service.kz",
+  "checkpoints": ["ПП «Нур Жолы» — Хоргос", "ПП «Достык» — Алашанькоу"],
+  "corridors": ["KZ-CN", "CN-KZ"],
+  "specializations": ["Импорт из КНР", "Транзит ЕАЭС", "Оформление ДТ и СНТ"],
+  "experience_years": 11,
+  "license_ref": "Реестр таможенных представителей КГД МФ РК №0148-Т",
+  "rating_avg": 4.92,
+  "reviews_count": 84,
+  "base_fee_kzt": 85000,
+  "verified": true
+}
