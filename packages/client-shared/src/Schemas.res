@@ -219,6 +219,55 @@ let matchedCargoSchema: S.t<Domain.matchedCargo> = S.object((s): Domain.matchedC
 
 let matchedCargoListSchema = S.object(s => s.field("items", S.array(matchedCargoSchema)))
 
+let shipmentListSchema = S.object(s => s.field("items", S.array(shipmentSummarySchema)))
+
+let cargoBidSchema: S.t<Domain.cargoBid> = S.object((s): Domain.cargoBid => {
+  id: s.field("id", S.string),
+  cargo_id: s.field("cargo_id", S.string),
+  carrier_org_id: s.field("carrier_org_id", S.string),
+  carrier_name: s.field("carrier_name", S.string),
+  carrier_verification: s.field("carrier_verification", verificationStatusSchema),
+  carrier_rating: s.field("carrier_rating", S.float),
+  vehicle_id: s.field("vehicle_id", S.null(S.string)),
+  driver_id: s.field("driver_id", S.null(S.string)),
+  offered_price_kzt: s.field("offered_price_kzt", S.int),
+  estimated_days: s.field("estimated_days", S.null(S.int)),
+  comment: s.field("comment", S.null(S.string)),
+  status: s.field("status", S.string),
+  created_at: s.field("created_at", S.string),
+})
+
+let cargoBidListSchema = S.object(s => s.field("items", S.array(cargoBidSchema)))
+
+let shipmentReviewSchema: S.t<Domain.shipmentReview> = S.object((s): Domain.shipmentReview => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  reviewer_org_id: s.field("reviewer_org_id", S.string),
+  target_org_id: s.field("target_org_id", S.string),
+  score: s.field("score", S.int),
+  comment: s.field("comment", S.null(S.string)),
+  dispute_status: s.field("dispute_status", S.string),
+  created_at: s.field("created_at", S.string),
+})
+
+let shipmentReviewListSchema = S.object(s => s.field("items", S.array(shipmentReviewSchema)))
+
+let platformNotificationSchema: S.t<Domain.platformNotification> = S.object(
+  (s): Domain.platformNotification => {
+    id: s.field("id", S.string),
+    org_id: s.field("org_id", S.string),
+    kind: s.field("kind", S.string),
+    title: s.field("title", S.string),
+    body: s.field("body", S.string),
+    entity_id: s.field("entity_id", S.null(S.string)),
+    created_at: s.field("created_at", S.string),
+  },
+)
+
+let platformNotificationListSchema = S.object(s =>
+  s.field("items", S.array(platformNotificationSchema))
+)
+
 let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
   S.parseJsonStringOrThrow(rawJson, authSessionSchema)
 
@@ -275,3 +324,24 @@ let parseCalendarListJson = (rawJson: string): array<Domain.calendarEntry> =>
 
 let parseMatchedCargoListJson = (rawJson: string): array<Domain.matchedCargo> =>
   S.parseJsonStringOrThrow(rawJson, matchedCargoListSchema)
+
+let parseShipmentListJson = (rawJson: string): array<Domain.shipmentSummary> =>
+  S.parseJsonStringOrThrow(rawJson, shipmentListSchema)
+
+let parseBidJson = (rawJson: string): Domain.cargoBid =>
+  S.parseJsonStringOrThrow(rawJson, cargoBidSchema)
+
+let parseBidListJson = (rawJson: string): array<Domain.cargoBid> =>
+  S.parseJsonStringOrThrow(rawJson, cargoBidListSchema)
+
+let parseReviewJson = (rawJson: string): Domain.shipmentReview =>
+  S.parseJsonStringOrThrow(rawJson, shipmentReviewSchema)
+
+let parseReviewListJson = (rawJson: string): array<Domain.shipmentReview> =>
+  S.parseJsonStringOrThrow(rawJson, shipmentReviewListSchema)
+
+let parseNotificationJson = (rawJson: string): Domain.platformNotification =>
+  S.parseJsonStringOrThrow(rawJson, platformNotificationSchema)
+
+let parseNotificationListJson = (rawJson: string): array<Domain.platformNotification> =>
+  S.parseJsonStringOrThrow(rawJson, platformNotificationListSchema)

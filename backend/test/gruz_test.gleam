@@ -1,4 +1,5 @@
 import envoy
+import gleam/erlang/process
 import gleam/json
 import gleam/option.{None, Some}
 import gleam/string
@@ -6,9 +7,10 @@ import gleeunit
 import gruz/adapters/ps_s3
 import gruz/auth/security
 import gruz/config
-import gruz/db/pg_repo.{NewCargoInput, NewTruckInput}
+import gruz/db/pg_repo.{NewBidInput, NewCargoInput, NewTruckInput}
 import gruz/db/pool
 import gruz/db/store.{RegisterInput}
+import gruz/domain/bidding.{PlatformNotification}
 import gruz/domain/document.{DocumentRecord}
 import gruz/domain/exchange
 import gruz/domain/fleet
@@ -18,6 +20,7 @@ import gruz/domain/settlement
 import gruz/domain/shipment
 import gruz/domain/verification
 import gruz/jobs/expiry_worker
+import gruz/web/ws_hub
 import pog
 import simplifile
 
@@ -350,6 +353,114 @@ pub fn all_golden_fixtures_contract_roundtrip_test() {
     |> json.to_string
     |> json.parse(organization.user_session_info_decoder())
   assert reparsed_ses == ses
+
+  let assert Ok(raw_bid) =
+    simplifile.read("../contracts/fixtures/bid_sample.json")
+  let assert Ok(bid) = json.parse(raw_bid, bidding.bid_decoder())
+  let assert Ok(reparsed_bid) =
+    bid
+    |> bidding.bid_encoder
+    |> json.to_string
+    |> json.parse(bidding.bid_decoder())
+  assert reparsed_bid == bid
+
+  let assert Ok(raw_rev) =
+    simplifile.read("../contracts/fixtures/review_sample.json")
+  let assert Ok(rev) = json.parse(raw_rev, bidding.review_decoder())
+  let assert Ok(reparsed_rev) =
+    rev
+    |> bidding.review_encoder
+    |> json.to_string
+    |> json.parse(bidding.review_decoder())
+  assert reparsed_rev == rev
+
+  let assert Ok(raw_ntf) =
+    simplifile.read("../contracts/fixtures/notification_sample.json")
+  let assert Ok(ntf) = json.parse(raw_ntf, bidding.notification_decoder())
+  let assert Ok(reparsed_ntf) =
+    ntf
+    |> bidding.notification_encoder
+    |> json.to_string
+    |> json.parse(bidding.notification_decoder())
+  assert reparsed_ntf == ntf
+}
+
+pub fn bidding_accept_ws_hub_and_confirmed_review_test() {
+  let assert Ok(app_store) = store.start(None)
+  let assert Ok(hub) = ws_hub.start()
+
+  // Subscribe to real-time BEAM WS pub/sub hub
+  let client_subj = process.new_subject()
+  ws_hub.subscribe(hub, "org-demo-carrier", client_subj)
+
+  // Place bid on cargo CRG-2026-0901 and accept it -> auto-creates Shipment Card
+  let assert Ok(bid) =
+    store.place_bid(
+      app_store,
+      NewBidInput(
+        cargo_id: "019b04e8-7c10-7000-8000-000000000901",
+        carrier_org_id: "org-demo-carrier",
+        vehicle_id: Some("veh-demo-1"),
+        driver_id: Some("drv-demo-1"),
+        offered_price_kzt: 700_000,
+        estimated_days: Some(3),
+        comment: Some("Готовы подать Volvo FH 500"),
+      ),
+    )
+  assert bid.status == "pending"
+
+  let assert Ok(#(accepted_bid, created_ship)) =
+    store.accept_bid(app_store, bid.id, "usr-demo-carrier", "org-demo-carrier")
+  assert accepted_bid.status == "accepted"
+  assert created_ship.stage == shipment.Agreed
+  assert created_ship.platform_fee_kzt == 14_000
+  assert created_ship.carrier_payout_kzt == 686_000
+
+  // Publish notification and verify subscriber receives it immediately
+  let ntf =
+    PlatformNotification(
+      id: "ntf-1",
+      org_id: "org-demo-carrier",
+      kind: "bid_accepted",
+      title: "Ставка принята",
+      body: created_ship.code,
+      entity_id: Some(created_ship.code),
+      created_at: "2026-12-10T15:00:00Z",
+    )
+  ws_hub.publish(hub, ntf)
+  let assert Ok(received) = process.receive(client_subj, 500)
+  assert received.entity_id == Some(created_ship.code)
+
+  // Spec Section 16: review rejected while shipment is NOT yet delivered
+  assert store.create_review(
+      app_store,
+      created_ship.id,
+      "org-demo-carrier",
+      5,
+      Some("Рано"),
+    )
+    == Error(
+      "Отзывы доступны только по подтверждённым сделкам (после доставки груза)",
+    )
+
+  // Review succeeds on delivered shipment GRZ-2026-0815 and blocks duplicate review
+  let assert Ok(rev) =
+    store.create_review(
+      app_store,
+      "019b04e8-7c10-7000-8000-000000000815",
+      "org-demo-carrier",
+      5,
+      Some("Отличная доставка"),
+    )
+  assert rev.score == 5
+  assert store.create_review(
+      app_store,
+      "019b04e8-7c10-7000-8000-000000000815",
+      "org-demo-carrier",
+      4,
+      None,
+    )
+    == Error("Отзыв по этому рейсу уже оставлен")
 }
 
 pub fn matching_and_backhaul_ranking_test() {
@@ -525,7 +636,39 @@ pub fn live_postgresql_18_postgis_integration_test() {
       assert store.revoke_session(app_store, user.id, pg_sid) == Ok(Nil)
       assert store.is_session_active(app_store, pg_sid) == False
 
+      // Test live PostgreSQL 18 bidding -> atomic accept -> shipment creation -> stage progression -> confirmed-deal review
+      let assert Ok(pg_bid) =
+        store.place_bid(
+          app_store,
+          NewBidInput(
+            cargo_id: cargo.id,
+            carrier_org_id: org.id,
+            vehicle_id: None,
+            driver_id: None,
+            offered_price_kzt: 1_100_000,
+            estimated_days: Some(4),
+            comment: Some("PG18 live bid"),
+          ),
+        )
+      let assert Ok(#(acc_bid, pg_ship)) =
+        store.accept_bid(app_store, pg_bid.id, user.id, org.id)
+      assert acc_bid.status == "accepted"
+      assert pg_ship.stage == shipment.Agreed
+      assert pg_ship.platform_fee_kzt == 22_000
+
       // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM shipment_audit_log WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM shipments WHERE id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM cargo_bids WHERE cargo_id = $1::uuid")
+        |> pog.parameter(pog.text(cargo.id))
+        |> pog.execute(conn)
       let _ =
         pog.query("DELETE FROM otp_challenges WHERE target = $1")
         |> pog.parameter(pog.text(unique_phone))

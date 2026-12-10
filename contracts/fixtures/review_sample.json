@@ -1,0 +1,10 @@
+{
+  "id": "rev-demo-1",
+  "shipment_id": "019b04e8-7c10-7000-8000-000000000815",
+  "reviewer_org_id": "org-demo-shipper",
+  "target_org_id": "org-demo-carrier",
+  "score": 5,
+  "comment": "Груз доставлен в срок, документы CMR и ЭСФ закрыты без замечаний.",
+  "dispute_status": "none",
+  "created_at": "2026-12-10T14:00:00Z"
+}

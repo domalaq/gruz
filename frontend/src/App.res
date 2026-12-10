@@ -7,7 +7,7 @@
 @val external encodeURIComponent: string => string = "encodeURIComponent"
 
 type authMode = OtpLogin | PasswordLogin | Register
-type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks
+type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks | Shipments
 
 let apiRequest = async (
   ~method="GET",
@@ -46,7 +46,7 @@ let apiRequest = async (
 
 @react.component
 let make = () => {
-  let (session, setSession) = React.useState(() => None)
+  let (session, setSession) = React.useState((): option<Domain.authSession> => None)
   let (authMode, setAuthMode) = React.useState(() => OtpLogin)
   let (tab, setTab) = React.useState(() => Profile)
   let (errorMsg, setErrorMsg) = React.useState(() => None)
@@ -82,6 +82,16 @@ let make = () => {
   let (cargos, setCargos) = React.useState(() => [])
   let (trucks, setTrucks) = React.useState(() => [])
   let (matches, setMatches) = React.useState(() => [])
+  let (shipments, setShipments) = React.useState(() => [])
+  let (notifications, setNotifications) = React.useState(() => [])
+
+  // Sprint 3 Bidding & Review state
+  let (selectedCargoId, setSelectedCargoId) = React.useState(() => None)
+  let (cargoBids, setCargoBids) = React.useState(() => [])
+  let (bidPrice, setBidPrice) = React.useState(() => "700000")
+  let (bidComment, setBidComment) = React.useState(() => "Готовы подать машину точно в срок, работаем по SAFE")
+  let (reviewScore, setReviewScore) = React.useState(() => "5")
+  let (reviewComment, setReviewComment) = React.useState(() => "Отличная организация перевозки, всё в срок")
 
   // Sprint 2 Freight & Truck publish forms + matching filter
   let (cargoOrigin, setCargoOrigin) = React.useState(() => "Алматы")
@@ -146,6 +156,88 @@ let make = () => {
     switch await apiRequest(~path="/api/v1/trucks") {
     | Ok(raw) => setTrucks(_ => Schemas.parseTruckListJson(raw))
     | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/shipments", ~token=Some(token)) {
+    | Ok(raw) => setShipments(_ => Schemas.parseShipmentListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/notifications", ~token=Some(token)) {
+    | Ok(raw) => setNotifications(_ => Schemas.parseNotificationListJson(raw))
+    | Error(_) => ()
+    }
+  }
+
+  // Subscribe to Mist WebSocket live notifications while authenticated
+  React.useEffect1(() => {
+    switch session {
+    | None => None
+    | Some(s) =>
+      let cleanup = LiveSocket.connectNotifications(~token=s.token, ~onNotification=ntf => {
+        setNotifications(prev => Array.concat([ntf], prev))
+        setInfoMsg(_ => Some("🔔 " ++ ntf.title ++ ": " ++ ntf.body))
+      })
+      Some(cleanup)
+    }
+  }, [session])
+
+  let onLoadBids = async (cargoId: string, s: Domain.authSession) => {
+    setSelectedCargoId(_ => Some(cargoId))
+    switch await apiRequest(~path="/api/v1/cargos/" ++ cargoId ++ "/bids", ~token=Some(s.token)) {
+    | Ok(raw) => setCargoBids(_ => Schemas.parseBidListJson(raw))
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    }
+  }
+
+  let onPlaceBid = async (e: JsxEvent.Form.t, cargoId: string, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let priceInt = Int.fromString(bidPrice)->Option.getOr(700000)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/cargos/" ++ cargoId ++ "/bids",
+      ~token=Some(s.token),
+      ~body=Some({
+        "offered_price_kzt": priceInt,
+        "estimated_days": 3,
+        "comment": bidComment,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Ставка отправлена в торги!"))
+      await onLoadBids(cargoId, s)
+    }
+  }
+
+  let onAcceptBid = async (bidId: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/bids/" ++ bidId ++ "/accept",
+      ~token=Some(s.token),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Победитель торгов выбран! Автоматически создана Единая карточка рейса."))
+      setTab(_ => Shipments)
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onSubmitReview = async (shipmentId: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let scoreInt = Int.fromString(reviewScore)->Option.getOr(5)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/shipments/" ++ shipmentId ++ "/reviews",
+      ~token=Some(s.token),
+      ~body=Some({"score": scoreInt, "comment": reviewComment}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) => setInfoMsg(_ => Some("Отзыв по подтверждённой сделке сохранён и учтён в рейтинге!"))
     }
   }
 
@@ -498,6 +590,9 @@ let make = () => {
       | None => <span className="badge badge-neutral"> {React.string("Не авторизован")} </span>
       | Some(s) =>
         <div className="row">
+          <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
           <span className="badge">
             {React.string(
               s.organization.name ++
@@ -752,6 +847,11 @@ let make = () => {
             onClick={_ => setTab(_ => Trucks)}>
             {React.string("Свободный транспорт (" ++ Int.toString(Array.length(trucks)) ++ ")")}
           </button>
+          <button
+            className={"tab-btn " ++ (tab == Shipments ? "active" : "")}
+            onClick={_ => setTab(_ => Shipments)}>
+            {React.string("Мои рейсы и Рейтинг (" ++ Int.toString(Array.length(shipments)) ++ ")")}
+          </button>
         </div>
 
         {switch tab {
@@ -761,7 +861,10 @@ let make = () => {
               <div className="card">
                 <div className="row">
                   <strong> {React.string(s.organization.name)} </strong>
-                  <span className="badge">
+                  <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
+          <span className="badge">
                     {React.string(Domain.verificationLabelRu(s.organization.verification_status))}
                   </span>
                 </div>
@@ -913,7 +1016,10 @@ let make = () => {
                 <div key={v.id} className="card">
                   <div className="row">
                     <strong> {React.string(v.brand_model ++ " (" ++ v.plate_number ++ ")")} </strong>
-                    <span className="badge">
+                    <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
+          <span className="badge">
                       {React.string(Domain.verificationLabelRu(v.verification_status))}
                     </span>
                   </div>
@@ -991,7 +1097,10 @@ let make = () => {
                 <div key={d.id} className="card">
                   <div className="row">
                     <strong> {React.string(d.full_name)} </strong>
-                    <span className="badge">
+                    <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
+          <span className="badge">
                       {React.string(Domain.verificationLabelRu(d.verification_status))}
                     </span>
                   </div>
@@ -1155,7 +1264,10 @@ let make = () => {
                       <strong>
                         {React.string(m.cargo.origin_city ++ " → " ++ m.cargo.destination_city)}
                       </strong>
-                      <span className="badge">
+                      <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
+          <span className="badge">
                         {React.string("Совпадение " ++ Int.toString(m.match_score) ++ "%")}
                       </span>
                     </div>
@@ -1191,6 +1303,72 @@ let make = () => {
                       Domain.verificationLabelRu(cargo.shipper_verification) ++ ")",
                     )}
                   </p>
+                  <div style={{marginTop: "10px"}}>
+                    <button
+                      className="btn btn-outline"
+                      onClick={_ => {let _ = onLoadBids(cargo.id, s)}}>
+                      {React.string("Торги / Предложить ставку")}
+                    </button>
+                  </div>
+                  {selectedCargoId == Some(cargo.id)
+                    ? <div
+                        style={{
+                          marginTop: "12px",
+                          paddingTop: "12px",
+                          borderTop: "1px dashed #cbd5e1",
+                        }}>
+                        <form
+                          className="row"
+                          style={{marginBottom: "10px"}}
+                          onSubmit={e => {let _ = onPlaceBid(e, cargo.id, s)}}>
+                          <input
+                            className="input"
+                            style={{width: "140px"}}
+                            value={bidPrice}
+                            onChange={e => setBidPrice(_ => JsxEvent.Form.target(e)["value"])}
+                          />
+                          <input
+                            className="input"
+                            style={{flex: "1"}}
+                            value={bidComment}
+                            onChange={e => setBidComment(_ => JsxEvent.Form.target(e)["value"])}
+                          />
+                          <button className="btn btn-emerald" type_="submit">
+                            {React.string("Ставка")}
+                          </button>
+                        </form>
+                        {cargoBids
+                        ->Array.map((b: Domain.cargoBid) =>
+                          <div
+                            key={b.id}
+                            className="row"
+                            style={{
+                              padding: "8px 0",
+                              borderTop: "1px solid #f1f5f9",
+                            }}>
+                            <div>
+                              <strong> {React.string(b.carrier_name)} </strong>
+                              <span className="muted">
+                                {React.string(
+                                  " • " ++
+                                  Domain.formatKzt(b.offered_price_kzt) ++
+                                  " • " ++
+                                  b.status,
+                                )}
+                              </span>
+                            </div>
+                            {b.status == "pending"
+                              ? <button
+                                  className="btn btn-primary"
+                                  onClick={_ => {let _ = onAcceptBid(b.id, s)}}>
+                                  {React.string("Принять → Создать рейс")}
+                                </button>
+                              : <span className="badge"> {React.string(b.status)} </span>}
+                          </div>
+                        )
+                        ->React.array}
+                      </div>
+                    : React.null}
                 </article>
               )
               ->React.array}
@@ -1275,7 +1453,10 @@ let make = () => {
                     <strong>
                       {React.string(t.vehicle_label ++ " (" ++ t.plate_number ++ ")")}
                     </strong>
-                    <span className="badge">
+                    <span className="badge badge-neutral">
+            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+          </span>
+          <span className="badge">
                       {React.string(Domain.verificationLabelRu(t.carrier_verification))}
                     </span>
                   </div>
@@ -1318,6 +1499,63 @@ let make = () => {
                 {React.string("Опубликовать свободное ТС")}
               </button>
             </form>
+          </div>
+
+        | Shipments =>
+          <div>
+            {shipments
+            ->Array.map((sh: Domain.shipmentSummary) =>
+              <article key={sh.id} className="card">
+                <div className="row">
+                  <div>
+                    <span className="badge badge-neutral" style={{marginRight: "8px"}}>
+                      {React.string(sh.code)}
+                    </span>
+                    <strong> {React.string(sh.origin_city ++ " → " ++ sh.destination_city)} </strong>
+                  </div>
+                  <span className="badge"> {React.string(Domain.stageLabelRu(sh.stage))} </span>
+                </div>
+                <p className="muted">
+                  {React.string(
+                    "Стоимость: " ++
+                    Domain.formatKzt(sh.agreed_price_kzt) ++
+                    " • Комиссия: " ++
+                    Domain.formatKzt(sh.platform_fee_kzt) ++
+                    " • К выплате перевозчику: " ++
+                    Domain.formatKzt(sh.carrier_payout_kzt),
+                  )}
+                </p>
+                <div
+                  className="row"
+                  style={{
+                    marginTop: "12px",
+                    paddingTop: "10px",
+                    borderTop: "1px solid #f1f5f9",
+                  }}>
+                  <select
+                    className="select"
+                    style={{width: "110px"}}
+                    value={reviewScore}
+                    onChange={e => setReviewScore(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="5"> {React.string("★★★★★ (5)")} </option>
+                    <option value="4"> {React.string("★★★★ (4)")} </option>
+                    <option value="3"> {React.string("★★★ (3)")} </option>
+                  </select>
+                  <input
+                    className="input"
+                    style={{flex: "1"}}
+                    value={reviewComment}
+                    onChange={e => setReviewComment(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    onClick={_ => {let _ = onSubmitReview(sh.id, s)}}>
+                    {React.string("Оставить отзыв")}
+                  </button>
+                </div>
+              </article>
+            )
+            ->React.array}
           </div>
         }}
       </div>

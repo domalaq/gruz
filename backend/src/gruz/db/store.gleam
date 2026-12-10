@@ -8,7 +8,10 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/string
 import gruz/auth/security
-import gruz/db/pg_repo.{type NewCargoInput, type NewTruckInput}
+import gruz/db/pg_repo.{type NewBidInput, type NewCargoInput, type NewTruckInput}
+import gruz/domain/bidding.{
+  type CargoBid, type ShipmentReview, CargoBid, ShipmentReview,
+}
 import gruz/domain/document.{type DocumentRecord, DocumentRecord}
 import gruz/domain/exchange.{
   type CalendarEntry, type MatchedCargo, type TruckAvailability, CalendarEntry,
@@ -21,7 +24,10 @@ import gruz/domain/organization.{
   type UserSessionInfo, Organization, UserProfile, UserSessionInfo,
 }
 import gruz/domain/settlement
-import gruz/domain/shipment.{type CargoSummary, CargoSummary}
+import gruz/domain/shipment.{
+  type CargoSummary, type ShipmentStage, type ShipmentSummary, CargoSummary,
+  ShipmentSummary,
+}
 import gruz/domain/verification.{type VerificationStatus}
 import pog
 
@@ -49,6 +55,15 @@ pub type MemSession {
   )
 }
 
+pub type MemShipmentMeta {
+  MemShipmentMeta(
+    summary: ShipmentSummary,
+    shipper_org_id: String,
+    carrier_org_id: String,
+    corridor: String,
+  )
+}
+
 pub type StoreState {
   StoreState(
     pg: Option(pog.Connection),
@@ -61,7 +76,11 @@ pub type StoreState {
     calendar: List(CalendarEntry),
     documents: List(DocumentRecord),
     cargos: List(CargoSummary),
+    cargo_owners: Dict(String, String),
     trucks: List(TruckAvailability),
+    bids: List(CargoBid),
+    shipments: List(MemShipmentMeta),
+    reviews: List(ShipmentReview),
   )
 }
 
@@ -155,6 +174,30 @@ pub type Message {
     session_id: String,
     reply: Subject(Result(Nil, String)),
   )
+  ListBids(cargo_id: String, reply: Subject(List(CargoBid)))
+  PlaceBid(input: NewBidInput, reply: Subject(Result(CargoBid, String)))
+  AcceptBid(
+    bid_id: String,
+    actor_user_id: String,
+    actor_org_id: String,
+    reply: Subject(Result(#(CargoBid, ShipmentSummary), String)),
+  )
+  ListShipments(org_id: String, reply: Subject(List(ShipmentSummary)))
+  AdvanceShipmentStage(
+    code: String,
+    target: ShipmentStage,
+    actor_user_id: String,
+    actor_label: String,
+    reply: Subject(Result(#(ShipmentSummary, String, String), String)),
+  )
+  CreateReview(
+    shipment_id: String,
+    reviewer_org_id: String,
+    score: Int,
+    comment: Option(String),
+    reply: Subject(Result(ShipmentReview, String)),
+  )
+  ListReviews(shipment_id: String, reply: Subject(List(ShipmentReview)))
 }
 
 pub type Store =
@@ -337,6 +380,57 @@ pub fn revoke_session(
   process.call(store, 5000, fn(reply) {
     RevokeUserSession(user_id:, session_id:, reply:)
   })
+}
+
+pub fn list_bids(store: Store, cargo_id: String) -> List(CargoBid) {
+  process.call(store, 5000, fn(reply) { ListBids(cargo_id:, reply:) })
+}
+
+pub fn place_bid(store: Store, input: NewBidInput) -> Result(CargoBid, String) {
+  process.call(store, 5000, fn(reply) { PlaceBid(input:, reply:) })
+}
+
+pub fn accept_bid(
+  store: Store,
+  bid_id: String,
+  actor_user_id: String,
+  actor_org_id: String,
+) -> Result(#(CargoBid, ShipmentSummary), String) {
+  process.call(store, 5000, fn(reply) {
+    AcceptBid(bid_id:, actor_user_id:, actor_org_id:, reply:)
+  })
+}
+
+pub fn list_shipments(store: Store, org_id: String) -> List(ShipmentSummary) {
+  process.call(store, 5000, fn(reply) { ListShipments(org_id:, reply:) })
+}
+
+pub fn advance_shipment_stage(
+  store: Store,
+  code: String,
+  target: ShipmentStage,
+  actor_user_id: String,
+  actor_label: String,
+) -> Result(#(ShipmentSummary, String, String), String) {
+  process.call(store, 5000, fn(reply) {
+    AdvanceShipmentStage(code:, target:, actor_user_id:, actor_label:, reply:)
+  })
+}
+
+pub fn create_review(
+  store: Store,
+  shipment_id: String,
+  reviewer_org_id: String,
+  score: Int,
+  comment: Option(String),
+) -> Result(ShipmentReview, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateReview(shipment_id:, reviewer_org_id:, score:, comment:, reply:)
+  })
+}
+
+pub fn list_reviews(store: Store, shipment_id: String) -> List(ShipmentReview) {
+  process.call(store, 5000, fn(reply) { ListReviews(shipment_id:, reply:) })
 }
 
 fn handle_message(
@@ -610,7 +704,16 @@ fn handle_message(
                 input.corridor,
               ),
             )
-          let next = StoreState(..state, cargos: [cargo, ..state.cargos])
+          let next =
+            StoreState(
+              ..state,
+              cargos: [cargo, ..state.cargos],
+              cargo_owners: dict.insert(
+                state.cargo_owners,
+                cargo.id,
+                input.shipper_org_id,
+              ),
+            )
           process.send(reply, Ok(cargo))
           actor.continue(next)
         }
@@ -1004,6 +1107,339 @@ fn handle_message(
           }
         }
       }
+
+    ListBids(cargo_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_bids_for_cargo(conn, cargo_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items = list.filter(state.bids, fn(b) { b.cargo_id == cargo_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    PlaceBid(input, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.insert_bid(conn, input))
+          actor.continue(state)
+        }
+        None -> {
+          let org = dict.get(state.orgs, input.carrier_org_id)
+          let carrier_name = case org {
+            Ok(o) -> o.name
+            Error(Nil) -> "Перевозчик"
+          }
+          let carrier_ver = case org {
+            Ok(o) -> o.verification_status
+            Error(Nil) -> verification.Unverified
+          }
+          let bid =
+            CargoBid(
+              id: security.random_id("bid"),
+              cargo_id: input.cargo_id,
+              carrier_org_id: input.carrier_org_id,
+              carrier_name:,
+              carrier_verification: carrier_ver,
+              carrier_rating: 4.8,
+              vehicle_id: input.vehicle_id,
+              driver_id: input.driver_id,
+              offered_price_kzt: input.offered_price_kzt,
+              estimated_days: input.estimated_days,
+              comment: input.comment,
+              status: "pending",
+              created_at: "2026-12-10T12:00:00Z",
+            )
+          let next = StoreState(..state, bids: [bid, ..state.bids])
+          process.send(reply, Ok(bid))
+          actor.continue(next)
+        }
+      }
+
+    AcceptBid(bid_id, actor_user_id, actor_org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.accept_bid(conn, bid_id, actor_user_id, actor_org_id),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case
+            list.find(state.bids, fn(b) {
+              b.id == bid_id && b.status == "pending"
+            })
+          {
+            Error(Nil) -> {
+              process.send(reply, Error("Ставка не найдена или уже обработана"))
+              actor.continue(state)
+            }
+            Ok(bid) -> {
+              let owner_id = case dict.get(state.cargo_owners, bid.cargo_id) {
+                Ok(oid) -> oid
+                Error(Nil) -> actor_org_id
+              }
+              case owner_id == actor_org_id {
+                False -> {
+                  process.send(
+                    reply,
+                    Error("Принять ставку может только заказчик груза"),
+                  )
+                  actor.continue(state)
+                }
+                True -> {
+                  let cargo_opt =
+                    list.find(state.cargos, fn(c) { c.id == bid.cargo_id })
+                  let #(origin, dest, corridor, pay_model) = case cargo_opt {
+                    Ok(c) -> #(
+                      c.origin_city,
+                      c.destination_city,
+                      c.corridor,
+                      c.payment_model,
+                    )
+                    Error(Nil) -> #("Алматы", "Астана", "KZ", settlement.Safe)
+                  }
+                  let bd =
+                    settlement.calculate(pay_model, bid.offered_price_kzt)
+                  let ship =
+                    ShipmentSummary(
+                      id: security.random_id("shp"),
+                      code: "GRZ-2026-"
+                        <> string.uppercase(string.slice(
+                        security.random_id(""),
+                        1,
+                        5,
+                      )),
+                      origin_city: origin,
+                      destination_city: dest,
+                      stage: shipment.Agreed,
+                      payment_model: bd.model,
+                      agreed_price_kzt: bd.agreed_price_kzt,
+                      platform_fee_kzt: bd.platform_fee_kzt,
+                      carrier_payout_kzt: bd.carrier_payout_kzt,
+                      gps_sharing_enabled: False,
+                    )
+                  let accepted = CargoBid(..bid, status: "accepted")
+                  let next_bids =
+                    list.map(state.bids, fn(b) {
+                      case b.id == bid.id, b.cargo_id == bid.cargo_id {
+                        True, _ -> accepted
+                        False, True -> CargoBid(..b, status: "rejected")
+                        False, False -> b
+                      }
+                    })
+                  let meta =
+                    MemShipmentMeta(
+                      summary: ship,
+                      shipper_org_id: owner_id,
+                      carrier_org_id: bid.carrier_org_id,
+                      corridor:,
+                    )
+                  let next =
+                    StoreState(..state, bids: next_bids, shipments: [
+                      meta,
+                      ..state.shipments
+                    ])
+                  process.send(reply, Ok(#(accepted, ship)))
+                  actor.continue(next)
+                }
+              }
+            }
+          }
+        }
+      }
+
+    ListShipments(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, pg_repo.list_shipments_for_org(conn, org_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            state.shipments
+            |> list.filter(fn(m) {
+              m.shipper_org_id == org_id || m.carrier_org_id == org_id
+            })
+            |> list.map(fn(m) { m.summary })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AdvanceShipmentStage(code, target, actor_user_id, actor_label, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.advance_shipment_stage(
+              conn,
+              code,
+              target,
+              actor_user_id,
+              actor_label,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let is_intl = meta.corridor != "KZ"
+              case shipment.transition(meta.summary.stage, target, is_intl) {
+                Error(shipment.BorderStageNotApplicableForDomestic) -> {
+                  process.send(
+                    reply,
+                    Error(
+                      "Этап прохождения границы не применяется для внутренних рейсов по РК",
+                    ),
+                  )
+                  actor.continue(state)
+                }
+                Error(shipment.InvalidStageTransition(_, _)) -> {
+                  process.send(
+                    reply,
+                    Error("Недопустимый переход статуса рейса"),
+                  )
+                  actor.continue(state)
+                }
+                Ok(next_stage) -> {
+                  let updated_sum =
+                    ShipmentSummary(..meta.summary, stage: next_stage)
+                  let updated_list =
+                    list.map(state.shipments, fn(m) {
+                      case m.summary.code == code {
+                        True -> MemShipmentMeta(..m, summary: updated_sum)
+                        False -> m
+                      }
+                    })
+                  process.send(
+                    reply,
+                    Ok(#(updated_sum, meta.shipper_org_id, meta.carrier_org_id)),
+                  )
+                  actor.continue(StoreState(..state, shipments: updated_list))
+                }
+              }
+            }
+          }
+        }
+      }
+
+    CreateReview(shipment_id, reviewer_org_id, score, comment, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.create_shipment_review(
+              conn,
+              shipment_id,
+              reviewer_org_id,
+              score,
+              comment,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case score >= 1 && score <= 5 {
+            False -> {
+              process.send(reply, Error("Оценка должна быть от 1 до 5"))
+              actor.continue(state)
+            }
+            True ->
+              case
+                list.find(state.shipments, fn(m) { m.summary.id == shipment_id })
+              {
+                Error(Nil) -> {
+                  process.send(reply, Error("Рейс не найден"))
+                  actor.continue(state)
+                }
+                Ok(meta) -> {
+                  let confirmed = case meta.summary.stage {
+                    shipment.Delivered | shipment.DocsClosed | shipment.Paid ->
+                      True
+                    _ -> False
+                  }
+                  case confirmed {
+                    False -> {
+                      process.send(
+                        reply,
+                        Error(
+                          "Отзывы доступны только по подтверждённым сделкам (после доставки груза)",
+                        ),
+                      )
+                      actor.continue(state)
+                    }
+                    True -> {
+                      let dup =
+                        list.any(state.reviews, fn(r) {
+                          r.shipment_id == shipment_id
+                          && r.reviewer_org_id == reviewer_org_id
+                        })
+                      case dup {
+                        True -> {
+                          process.send(
+                            reply,
+                            Error("Отзыв по этому рейсу уже оставлен"),
+                          )
+                          actor.continue(state)
+                        }
+                        False -> {
+                          let target_org_id = case
+                            reviewer_org_id == meta.shipper_org_id
+                          {
+                            True -> meta.carrier_org_id
+                            False -> meta.shipper_org_id
+                          }
+                          let rev =
+                            ShipmentReview(
+                              id: security.random_id("rev"),
+                              shipment_id:,
+                              reviewer_org_id:,
+                              target_org_id:,
+                              score:,
+                              comment:,
+                              dispute_status: "none",
+                              created_at: "2026-12-10T14:00:00Z",
+                            )
+                          process.send(reply, Ok(rev))
+                          actor.continue(
+                            StoreState(..state, reviews: [rev, ..state.reviews]),
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+          }
+        }
+      }
+
+    ListReviews(shipment_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            pg_repo.list_reviews_for_shipment(conn, shipment_id),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.reviews, fn(r) { r.shipment_id == shipment_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
   }
 }
 
@@ -1268,6 +1704,44 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     ),
   ]
 
+  let demo_ship =
+    MemShipmentMeta(
+      summary: ShipmentSummary(
+        id: "019b04e8-7c10-7000-8000-000000000842",
+        code: "GRZ-2026-0842",
+        origin_city: "Алматы",
+        destination_city: "Урумчи",
+        stage: shipment.BorderCrossing,
+        payment_model: settlement.Safe,
+        agreed_price_kzt: 880_000,
+        platform_fee_kzt: 18_000,
+        carrier_payout_kzt: 862_000,
+        gps_sharing_enabled: True,
+      ),
+      shipper_org_id: org_id,
+      carrier_org_id: org_id,
+      corridor: "KZ-CN",
+    )
+
+  let demo_delivered_ship =
+    MemShipmentMeta(
+      summary: ShipmentSummary(
+        id: "019b04e8-7c10-7000-8000-000000000815",
+        code: "GRZ-2026-0815",
+        origin_city: "Караганда",
+        destination_city: "Алматы",
+        stage: shipment.Delivered,
+        payment_model: settlement.Safe,
+        agreed_price_kzt: 500_000,
+        platform_fee_kzt: 10_000,
+        carrier_payout_kzt: 490_000,
+        gps_sharing_enabled: False,
+      ),
+      shipper_org_id: org_id,
+      carrier_org_id: org_id,
+      corridor: "KZ",
+    )
+
   StoreState(
     pg: pg,
     orgs: dict.from_list([#(org_id, demo_org)]),
@@ -1279,6 +1753,13 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     calendar: [demo_cal],
     documents: [demo_doc],
     cargos: demo_cargos,
+    cargo_owners: dict.from_list([
+      #("019b04e8-7c10-7000-8000-000000000901", org_id),
+      #("019b04e8-7c10-7000-8000-000000000902", org_id),
+    ]),
     trucks: demo_trucks,
+    bids: [],
+    shipments: [demo_ship, demo_delivered_ship],
+    reviews: [],
   )
 }

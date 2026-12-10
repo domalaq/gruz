@@ -69,3 +69,21 @@ test("user_session_sample.json conforms to Sury schema", () => {
   assert.equal(ses.device_label, "iPhone 15 • Driver App");
   assert.equal(ses.revoked, false);
 });
+
+test("bid_sample.json conforms to Sury schema", () => {
+  const bid = Schemas.parseBidJson(readFixture("bid_sample.json"));
+  assert.equal(bid.offered_price_kzt, 700000);
+  assert.equal(bid.status, "pending");
+});
+
+test("review_sample.json conforms to Sury schema", () => {
+  const rev = Schemas.parseReviewJson(readFixture("review_sample.json"));
+  assert.equal(rev.score, 5);
+  assert.equal(rev.dispute_status, "none");
+});
+
+test("notification_sample.json conforms to Sury schema", () => {
+  const ntf = Schemas.parseNotificationJson(readFixture("notification_sample.json"));
+  assert.equal(ntf.kind, "bid_accepted");
+  assert.equal(ntf.entity_id, "GRZ-2026-0842");
+});

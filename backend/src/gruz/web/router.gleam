@@ -12,8 +12,9 @@ import gruz/adapters/otp_sender
 import gruz/adapters/ps_s3
 import gruz/auth/security.{type TokenClaims, TokenClaims}
 import gruz/config.{type AppConfig}
-import gruz/db/pg_repo.{NewCargoInput, NewTruckInput}
+import gruz/db/pg_repo.{NewBidInput, NewCargoInput, NewTruckInput}
 import gruz/db/store.{type Store, RegisterInput}
+import gruz/domain/bidding.{PlatformNotification}
 import gruz/domain/document.{DocumentRecord}
 import gruz/domain/exchange.{CalendarEntry}
 import gruz/domain/fleet.{Driver, Vehicle}
@@ -22,10 +23,11 @@ import gruz/domain/organization.{AuthSession}
 import gruz/domain/settlement
 import gruz/domain/shipment.{ShipmentSummary}
 import gruz/domain/verification
+import gruz/web/ws_hub.{type WsHub}
 import wisp.{type Request, type Response}
 
 pub type Context {
-  Context(config: AppConfig, store: Store)
+  Context(config: AppConfig, store: Store, hub: WsHub)
 }
 
 pub fn handle_request(req: Request, ctx: Context) -> Response {
@@ -83,8 +85,23 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
     http.Get, ["api", "v1", "matching", "backhaul"] ->
       match_backhaul_handler(req, ctx)
 
-    // Shipments
+    // Bidding, Shipments, Confirmed-Deal Ratings & Notifications (Sprint 3)
+    http.Get, ["api", "v1", "cargos", cargo_id, "bids"] ->
+      list_bids_handler(req, ctx, cargo_id)
+    http.Post, ["api", "v1", "cargos", cargo_id, "bids"] ->
+      place_bid_handler(req, ctx, cargo_id)
+    http.Post, ["api", "v1", "bids", bid_id, "accept"] ->
+      accept_bid_handler(req, ctx, bid_id)
+    http.Get, ["api", "v1", "shipments"] -> list_shipments_handler(req, ctx)
     http.Get, ["api", "v1", "shipments", code] -> get_shipment_handler(code)
+    http.Post, ["api", "v1", "shipments", code, "stage"] ->
+      advance_stage_handler(req, ctx, code)
+    http.Get, ["api", "v1", "shipments", shipment_id, "reviews"] ->
+      list_reviews_handler(req, ctx, shipment_id)
+    http.Post, ["api", "v1", "shipments", shipment_id, "reviews"] ->
+      create_review_handler(req, ctx, shipment_id)
+    http.Get, ["api", "v1", "notifications"] ->
+      list_notifications_handler(req, ctx)
 
     // SEO SSR Corridor Pages (Spec 23.4)
     http.Get, ["routes", corridor] -> seo_corridor_page(corridor)
@@ -986,6 +1003,250 @@ fn match_backhaul_handler(req: Request, ctx: Context) -> Response {
   json.object([
     #("items", json.array(matches, of: exchange.matched_cargo_encoder)),
   ])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn list_bids_handler(req: Request, ctx: Context, cargo_id: String) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let items = store.list_bids(ctx.store, cargo_id)
+  json.object([#("items", json.array(items, bidding.bid_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn place_bid_handler(req: Request, ctx: Context, cargo_id: String) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use offered_price_kzt <- decode.field("offered_price_kzt", decode.int)
+    use estimated_days <- decode.optional_field(
+      "estimated_days",
+      None,
+      decode.optional(decode.int),
+    )
+    use vehicle_id <- decode.optional_field(
+      "vehicle_id",
+      None,
+      decode.optional(decode.string),
+    )
+    use driver_id <- decode.optional_field(
+      "driver_id",
+      None,
+      decode.optional(decode.string),
+    )
+    use comment <- decode.optional_field(
+      "comment",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(NewBidInput(
+      cargo_id:,
+      carrier_org_id: claims.org_id,
+      vehicle_id:,
+      driver_id:,
+      offered_price_kzt:,
+      estimated_days:,
+      comment:,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите сумму ставки в тенге")
+    Ok(input) ->
+      case store.place_bid(ctx.store, input) {
+        Error(msg) -> error_json(422, msg)
+        Ok(bid) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: "*",
+              kind: "bid_received",
+              title: "Новая ставка по грузу",
+              body: bid.carrier_name <> " предложил ставку по грузу",
+              entity_id: Some(cargo_id),
+              created_at: bid.created_at,
+            ),
+          )
+          bid
+          |> bidding.bid_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+  }
+}
+
+fn accept_bid_handler(req: Request, ctx: Context, bid_id: String) -> Response {
+  use claims <- require_auth(req, ctx)
+  case store.accept_bid(ctx.store, bid_id, claims.user_id, claims.org_id) {
+    Error(msg) -> error_json(422, msg)
+    Ok(#(bid, created_shipment)) -> {
+      ws_hub.publish(
+        ctx.hub,
+        PlatformNotification(
+          id: security.random_id("ntf"),
+          org_id: bid.carrier_org_id,
+          kind: "bid_accepted",
+          title: "Ваше предложение принято!",
+          body: "Создана Единая карточка рейса " <> created_shipment.code,
+          entity_id: Some(created_shipment.code),
+          created_at: "2026-12-10T15:00:00Z",
+        ),
+      )
+      json.object([
+        #("bid", bidding.bid_encoder(bid)),
+        #("shipment", shipment.shipment_summary_encoder(created_shipment)),
+      ])
+      |> json.to_string
+      |> wisp.json_response(200)
+    }
+  }
+}
+
+fn list_shipments_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = store.list_shipments(ctx.store, claims.org_id)
+  json.object([
+    #("items", json.array(items, shipment.shipment_summary_encoder)),
+  ])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn advance_stage_handler(req: Request, ctx: Context, code: String) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use stage <- decode.field("stage", shipment.stage_decoder())
+    decode.success(stage)
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите корректный статус перевозки")
+    Ok(target_stage) ->
+      case
+        store.advance_shipment_stage(
+          ctx.store,
+          code,
+          target_stage,
+          claims.user_id,
+          claims.user_role,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(#(updated, shipper_id, carrier_id)) -> {
+          let notif_body =
+            "Рейс "
+            <> updated.code
+            <> " переведён в статус: "
+            <> shipment.stage_to_string(updated.stage)
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: shipper_id,
+              kind: "stage_changed",
+              title: "Обновление статуса рейса",
+              body: notif_body,
+              entity_id: Some(updated.code),
+              created_at: "2026-12-10T15:05:00Z",
+            ),
+          )
+          case carrier_id != shipper_id {
+            True ->
+              ws_hub.publish(
+                ctx.hub,
+                PlatformNotification(
+                  id: security.random_id("ntf"),
+                  org_id: carrier_id,
+                  kind: "stage_changed",
+                  title: "Обновление статуса рейса",
+                  body: notif_body,
+                  entity_id: Some(updated.code),
+                  created_at: "2026-12-10T15:05:00Z",
+                ),
+              )
+            False -> Nil
+          }
+          updated
+          |> shipment.shipment_summary_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+        }
+      }
+  }
+}
+
+fn list_reviews_handler(
+  req: Request,
+  ctx: Context,
+  shipment_id: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let items = store.list_reviews(ctx.store, shipment_id)
+  json.object([#("items", json.array(items, bidding.review_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn create_review_handler(
+  req: Request,
+  ctx: Context,
+  shipment_id: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use score <- decode.field("score", decode.int)
+    use comment <- decode.optional_field(
+      "comment",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(score, comment))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите оценку от 1 до 5")
+    Ok(#(score, comment)) ->
+      case
+        store.create_review(
+          ctx.store,
+          shipment_id,
+          claims.org_id,
+          score,
+          comment,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(rev) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: rev.target_org_id,
+              kind: "review_received",
+              title: "Новый отзыв по подтверждённой сделке",
+              body: "Получена оценка по завершённому рейсу",
+              entity_id: Some(shipment_id),
+              created_at: rev.created_at,
+            ),
+          )
+          rev
+          |> bidding.review_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+  }
+}
+
+fn list_notifications_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let items = ws_hub.recent_for_org(ctx.hub, claims.org_id)
+  json.object([#("items", json.array(items, bidding.notification_encoder))])
   |> json.to_string
   |> wisp.json_response(200)
 }

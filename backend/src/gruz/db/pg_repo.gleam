@@ -6,6 +6,9 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gruz/auth/security
+import gruz/domain/bidding.{
+  type CargoBid, type ShipmentReview, CargoBid, ShipmentReview,
+}
 import gruz/domain/document.{type DocumentRecord, DocumentRecord}
 import gruz/domain/exchange.{
   type CalendarEntry, type TruckAvailability, CalendarEntry, TruckAvailability,
@@ -16,7 +19,10 @@ import gruz/domain/organization.{
   type UserSessionInfo, Organization, UserProfile, UserSessionInfo,
 }
 import gruz/domain/settlement
-import gruz/domain/shipment.{type CargoSummary, CargoSummary}
+import gruz/domain/shipment.{
+  type CargoSummary, type ShipmentStage, type ShipmentSummary, CargoSummary,
+  ShipmentSummary,
+}
 import gruz/domain/verification.{type VerificationStatus}
 import pog
 
@@ -1019,6 +1025,550 @@ pub fn find_cargos_with_distance(
     Ok(pog.Returned(_, rows)) -> rows
     Error(_) -> []
   }
+}
+
+pub type NewBidInput {
+  NewBidInput(
+    cargo_id: String,
+    carrier_org_id: String,
+    vehicle_id: Option(String),
+    driver_id: Option(String),
+    offered_price_kzt: Int,
+    estimated_days: Option(Int),
+    comment: Option(String),
+  )
+}
+
+pub fn list_bids_for_cargo(
+  conn: pog.Connection,
+  cargo_id: String,
+) -> List(CargoBid) {
+  let sql =
+    "SELECT b.id::text, b.cargo_id::text, b.carrier_org_id::text, o.name, o.verification_status,
+            coalesce(o.rating_avg, 0)::float8, b.vehicle_id::text, b.driver_id::text,
+            b.offered_price_kzt::int8, b.estimated_days, b.comment, b.status, b.created_at::text
+     FROM cargo_bids b
+     JOIN organizations o ON o.id = b.carrier_org_id
+     WHERE b.cargo_id = $1::uuid
+     ORDER BY b.offered_price_kzt ASC, b.created_at ASC"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(cargo_id))
+    |> pog.returning(bid_row_decoder())
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, rows)) -> rows
+    Error(_) -> []
+  }
+}
+
+pub fn insert_bid(
+  conn: pog.Connection,
+  input: NewBidInput,
+) -> Result(CargoBid, String) {
+  let sql =
+    "INSERT INTO cargo_bids (
+       cargo_id, carrier_org_id, vehicle_id, driver_id,
+       offered_price_kzt, estimated_days, comment, status
+     )
+     SELECT $1::uuid, $2::uuid, $3::text::uuid, $4::text::uuid, $5, $6, $7, 'pending'
+     FROM cargos WHERE id = $1::uuid AND status = 'open'
+     RETURNING id::text, cargo_id::text, carrier_org_id::text,
+               (SELECT name FROM organizations WHERE id = $2::uuid),
+               (SELECT verification_status FROM organizations WHERE id = $2::uuid),
+               coalesce((SELECT rating_avg FROM organizations WHERE id = $2::uuid), 0)::float8,
+               vehicle_id::text, driver_id::text, offered_price_kzt::int8,
+               estimated_days, comment, status, created_at::text"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(input.cargo_id))
+    |> pog.parameter(pog.text(input.carrier_org_id))
+    |> pog.parameter(pog.nullable(pog.text, input.vehicle_id))
+    |> pog.parameter(pog.nullable(pog.text, input.driver_id))
+    |> pog.parameter(pog.int(input.offered_price_kzt))
+    |> pog.parameter(pog.nullable(pog.int, input.estimated_days))
+    |> pog.parameter(pog.nullable(pog.text, input.comment))
+    |> pog.returning(bid_row_decoder())
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [created, ..])) -> Ok(created)
+    Ok(_) -> Error("Груз не найден или торги по нему уже закрыты")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+/// Atomically accepts a carrier bid, rejects competing bids, closes cargo bidding,
+/// creates the Unified Shipment Card, and writes an immutable audit log entry.
+pub fn accept_bid(
+  conn: pog.Connection,
+  bid_id: String,
+  actor_user_id: String,
+  actor_org_id: String,
+) -> Result(#(CargoBid, ShipmentSummary), String) {
+  let tx_res =
+    pog.transaction(conn, fn(tx) {
+      let fetch_sql =
+        "SELECT b.id::text, b.cargo_id::text, b.carrier_org_id::text, b.vehicle_id::text,
+                b.driver_id::text, b.offered_price_kzt::int8, c.shipper_org_id::text,
+                c.origin_city, c.destination_city, c.payment_model
+         FROM cargo_bids b
+         JOIN cargos c ON c.id = b.cargo_id
+         WHERE b.id = $1::uuid AND b.status = 'pending' AND c.status = 'open'
+         FOR UPDATE"
+
+      let fetch_dec = {
+        use bid_id_r <- decode.field(0, decode.string)
+        use cargo_id <- decode.field(1, decode.string)
+        use carrier_org_id <- decode.field(2, decode.string)
+        use vehicle_id <- decode.field(3, decode.optional(decode.string))
+        use driver_id <- decode.field(4, decode.optional(decode.string))
+        use offered_price <- decode.field(5, decode.int)
+        use shipper_org_id <- decode.field(6, decode.string)
+        use origin_city <- decode.field(7, decode.string)
+        use dest_city <- decode.field(8, decode.string)
+        use pay_s <- decode.field(9, decode.string)
+        decode.success(#(
+          bid_id_r,
+          cargo_id,
+          carrier_org_id,
+          vehicle_id,
+          driver_id,
+          offered_price,
+          shipper_org_id,
+          origin_city,
+          dest_city,
+          pay_s,
+        ))
+      }
+
+      use fetched <- result.try(
+        pog.query(fetch_sql)
+        |> pog.parameter(pog.text(bid_id))
+        |> pog.returning(fetch_dec)
+        |> pog.execute(tx)
+        |> result.map_error(format_pg_error),
+      )
+
+      use
+        #(
+          _bid_id_r,
+          cargo_id,
+          carrier_org_id,
+          vehicle_id,
+          driver_id,
+          offered_price,
+          shipper_org_id,
+          origin_city,
+          dest_city,
+          pay_s,
+        )
+      <- result.try(case fetched.rows {
+        [row, ..] -> Ok(row)
+        [] -> Error("Ставка не найдена или торги уже завершены")
+      })
+
+      use _ <- result.try(case shipper_org_id == actor_org_id {
+        True -> Ok(Nil)
+        False -> Error("Принять ставку может только заказчик груза")
+      })
+
+      use bid_ret <- result.try(
+        pog.query(
+          "UPDATE cargo_bids SET status = 'accepted' WHERE id = $1::uuid
+           RETURNING id::text, cargo_id::text, carrier_org_id::text,
+                     (SELECT name FROM organizations WHERE id = carrier_org_id),
+                     (SELECT verification_status FROM organizations WHERE id = carrier_org_id),
+                     coalesce((SELECT rating_avg FROM organizations WHERE id = carrier_org_id), 0)::float8,
+                     vehicle_id::text, driver_id::text, offered_price_kzt::int8,
+                     estimated_days, comment, status, created_at::text",
+        )
+        |> pog.parameter(pog.text(bid_id))
+        |> pog.returning(bid_row_decoder())
+        |> pog.execute(tx)
+        |> result.map_error(format_pg_error),
+      )
+
+      use accepted_bid <- result.try(case bid_ret.rows {
+        [b, ..] -> Ok(b)
+        [] -> Error("Не удалось обновить ставку")
+      })
+
+      let _ =
+        pog.query(
+          "UPDATE cargo_bids SET status = 'rejected' WHERE cargo_id = $1::uuid AND id <> $2::uuid AND status = 'pending'",
+        )
+        |> pog.parameter(pog.text(cargo_id))
+        |> pog.parameter(pog.text(bid_id))
+        |> pog.execute(tx)
+
+      let _ =
+        pog.query("UPDATE cargos SET status = 'awarded' WHERE id = $1::uuid")
+        |> pog.parameter(pog.text(cargo_id))
+        |> pog.execute(tx)
+
+      let model = result.unwrap(settlement.from_string(pay_s), settlement.Safe)
+      let breakdown = settlement.calculate(model, offered_price)
+      let ship_code =
+        "GRZ-2026-"
+        <> string.uppercase(string.slice(security.random_id(""), 1, 5))
+
+      use ship_ret <- result.try(
+        pog.query(
+          "INSERT INTO shipments (
+             code, cargo_id, shipper_org_id, carrier_org_id, tractor_id, driver_id,
+             stage, payment_model, agreed_price_kzt, platform_fee_kzt, carrier_payout_kzt
+           ) VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::text::uuid, $6::text::uuid, 'agreed', $7, $8, $9, $10)
+           RETURNING id::text, code, $11::text, $12::text, stage, payment_model,
+                     agreed_price_kzt::int8, platform_fee_kzt::int8, carrier_payout_kzt::int8,
+                     gps_sharing_enabled",
+        )
+        |> pog.parameter(pog.text(ship_code))
+        |> pog.parameter(pog.text(cargo_id))
+        |> pog.parameter(pog.text(shipper_org_id))
+        |> pog.parameter(pog.text(carrier_org_id))
+        |> pog.parameter(pog.nullable(pog.text, vehicle_id))
+        |> pog.parameter(pog.nullable(pog.text, driver_id))
+        |> pog.parameter(pog.text(settlement.to_string(model)))
+        |> pog.parameter(pog.int(breakdown.agreed_price_kzt))
+        |> pog.parameter(pog.int(breakdown.platform_fee_kzt))
+        |> pog.parameter(pog.int(breakdown.carrier_payout_kzt))
+        |> pog.parameter(pog.text(origin_city))
+        |> pog.parameter(pog.text(dest_city))
+        |> pog.returning(shipment_row_decoder())
+        |> pog.execute(tx)
+        |> result.map_error(format_pg_error),
+      )
+
+      use created_ship <- result.try(case ship_ret.rows {
+        [s, ..] -> Ok(s)
+        [] -> Error("Не удалось создать карточку перевозки")
+      })
+
+      let _ =
+        pog.query(
+          "INSERT INTO shipment_audit_log (shipment_id, actor_user_id, actor_label, event_type, payload)
+           VALUES ($1::uuid, $2::uuid, 'Заказчик', 'bid_accepted', '{}'::jsonb)",
+        )
+        |> pog.parameter(pog.text(created_ship.id))
+        |> pog.parameter(pog.text(actor_user_id))
+        |> pog.execute(tx)
+
+      Ok(#(accepted_bid, created_ship))
+    })
+
+  case tx_res {
+    Ok(pair) -> Ok(pair)
+    Error(pog.TransactionRolledBack(msg)) -> Error(msg)
+    Error(pog.TransactionQueryError(err)) -> Error(format_pg_error(err))
+  }
+}
+
+pub fn list_shipments_for_org(
+  conn: pog.Connection,
+  org_id: String,
+) -> List(ShipmentSummary) {
+  let sql =
+    "SELECT s.id::text, s.code, coalesce(c.origin_city, 'Алматы'), coalesce(c.destination_city, 'Астана'),
+            s.stage, s.payment_model, s.agreed_price_kzt::int8, s.platform_fee_kzt::int8,
+            s.carrier_payout_kzt::int8, s.gps_sharing_enabled
+     FROM shipments s
+     LEFT JOIN cargos c ON c.id = s.cargo_id
+     WHERE s.shipper_org_id = $1::uuid OR s.carrier_org_id = $1::uuid
+     ORDER BY s.created_at DESC
+     LIMIT 50"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(org_id))
+    |> pog.returning(shipment_row_decoder())
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, rows)) -> rows
+    Error(_) -> []
+  }
+}
+
+pub fn advance_shipment_stage(
+  conn: pog.Connection,
+  code: String,
+  target: ShipmentStage,
+  actor_user_id: String,
+  actor_label: String,
+) -> Result(#(ShipmentSummary, String, String), String) {
+  let find_sql =
+    "SELECT s.id::text, s.stage, coalesce(c.corridor, 'KZ'),
+            s.shipper_org_id::text, s.carrier_org_id::text
+     FROM shipments s
+     LEFT JOIN cargos c ON c.id = s.cargo_id
+     WHERE s.code = $1
+     LIMIT 1"
+
+  let find_dec = {
+    use sid <- decode.field(0, decode.string)
+    use stage_s <- decode.field(1, decode.string)
+    use corridor <- decode.field(2, decode.string)
+    use shipper_id <- decode.field(3, decode.string)
+    use carrier_id <- decode.field(4, decode.string)
+    decode.success(#(sid, stage_s, corridor, shipper_id, carrier_id))
+  }
+
+  case
+    pog.query(find_sql)
+    |> pog.parameter(pog.text(code))
+    |> pog.returning(find_dec)
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, [#(sid, stage_s, corridor, shipper_id, carrier_id), ..])) -> {
+      let current =
+        result.unwrap(shipment.stage_from_string(stage_s), shipment.Agreed)
+      let is_intl = corridor != "KZ"
+      case shipment.transition(current, target, is_intl) {
+        Error(shipment.BorderStageNotApplicableForDomestic) ->
+          Error(
+            "Этап прохождения границы не применяется для внутренних рейсов по РК",
+          )
+        Error(shipment.InvalidStageTransition(_, _)) ->
+          Error(
+            "Недопустимый переход статуса с «"
+            <> shipment.stage_to_string(current)
+            <> "» на «"
+            <> shipment.stage_to_string(target)
+            <> "»",
+          )
+        Ok(valid_next) -> {
+          let upd_sql =
+            "UPDATE shipments s
+             SET stage = $2, updated_at = now()
+             WHERE s.id = $1::uuid
+             RETURNING s.id::text, s.code,
+                       coalesce((SELECT origin_city FROM cargos WHERE id = s.cargo_id), 'Алматы'),
+                       coalesce((SELECT destination_city FROM cargos WHERE id = s.cargo_id), 'Астана'),
+                       s.stage, s.payment_model, s.agreed_price_kzt::int8,
+                       s.platform_fee_kzt::int8, s.carrier_payout_kzt::int8, s.gps_sharing_enabled"
+
+          case
+            pog.query(upd_sql)
+            |> pog.parameter(pog.text(sid))
+            |> pog.parameter(pog.text(shipment.stage_to_string(valid_next)))
+            |> pog.returning(shipment_row_decoder())
+            |> pog.execute(conn)
+          {
+            Ok(pog.Returned(_, [updated, ..])) -> {
+              let _ =
+                pog.query(
+                  "INSERT INTO shipment_audit_log (shipment_id, actor_user_id, actor_label, event_type, payload)
+                   VALUES ($1::uuid, $2::uuid, $3, 'stage_changed', '{}'::jsonb)",
+                )
+                |> pog.parameter(pog.text(sid))
+                |> pog.parameter(pog.text(actor_user_id))
+                |> pog.parameter(pog.text(actor_label))
+                |> pog.execute(conn)
+              Ok(#(updated, shipper_id, carrier_id))
+            }
+            Ok(_) -> Error("Не удалось обновить статус рейса")
+            Error(err) -> Error(format_pg_error(err))
+          }
+        }
+      }
+    }
+    Ok(_) -> Error("Рейс не найден")
+    Error(err) -> Error(format_pg_error(err))
+  }
+}
+
+/// Inserts a confirmed-deal review (only allowed once shipment is delivered/docs_closed/paid)
+/// and updates target organization's `rating_avg` & `completed_trips` (Spec Section 16).
+pub fn create_shipment_review(
+  conn: pog.Connection,
+  shipment_id: String,
+  reviewer_org_id: String,
+  score: Int,
+  comment: Option(String),
+) -> Result(ShipmentReview, String) {
+  case score >= 1 && score <= 5 {
+    False -> Error("Оценка должна быть от 1 до 5")
+    True -> {
+      let check_sql =
+        "SELECT stage, shipper_org_id::text, carrier_org_id::text
+         FROM shipments WHERE id = $1::uuid LIMIT 1"
+      let check_dec = {
+        use st <- decode.field(0, decode.string)
+        use sh <- decode.field(1, decode.string)
+        use cr <- decode.field(2, decode.string)
+        decode.success(#(st, sh, cr))
+      }
+
+      case
+        pog.query(check_sql)
+        |> pog.parameter(pog.text(shipment_id))
+        |> pog.returning(check_dec)
+        |> pog.execute(conn)
+      {
+        Ok(pog.Returned(_, [#(st, sh, cr), ..])) -> {
+          let confirmed =
+            st == "delivered" || st == "docs_closed" || st == "paid"
+          case confirmed {
+            False ->
+              Error(
+                "Отзывы доступны только по подтверждённым сделкам (после доставки груза)",
+              )
+            True -> {
+              let target_res = case
+                reviewer_org_id == sh,
+                reviewer_org_id == cr
+              {
+                True, _ -> Ok(cr)
+                False, True -> Ok(sh)
+                False, False ->
+                  Error("Оставить отзыв могут только участники данного рейса")
+              }
+              case target_res {
+                Error(msg) -> Error(msg)
+                Ok(target_org_id) -> {
+                  let ins_sql =
+                    "INSERT INTO shipment_reviews (shipment_id, reviewer_org_id, target_org_id, score, comment)
+                     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)
+                     RETURNING id::text, shipment_id::text, reviewer_org_id::text, target_org_id::text,
+                               score, comment, dispute_status, created_at::text"
+                  case
+                    pog.query(ins_sql)
+                    |> pog.parameter(pog.text(shipment_id))
+                    |> pog.parameter(pog.text(reviewer_org_id))
+                    |> pog.parameter(pog.text(target_org_id))
+                    |> pog.parameter(pog.int(score))
+                    |> pog.parameter(pog.nullable(pog.text, comment))
+                    |> pog.returning(review_row_decoder())
+                    |> pog.execute(conn)
+                  {
+                    Ok(pog.Returned(_, [created, ..])) -> {
+                      let _ =
+                        pog.query(
+                          "UPDATE organizations
+                           SET rating_avg = coalesce((SELECT round(avg(score)::numeric, 2) FROM shipment_reviews WHERE target_org_id = $1::uuid), 0),
+                               completed_trips = (SELECT count(*) FROM shipments WHERE (shipper_org_id = $1::uuid OR carrier_org_id = $1::uuid) AND stage IN ('delivered','docs_closed','paid'))
+                           WHERE id = $1::uuid",
+                        )
+                        |> pog.parameter(pog.text(target_org_id))
+                        |> pog.execute(conn)
+                      Ok(created)
+                    }
+                    Ok(_) -> Error("Не удалось сохранить отзыв")
+                    Error(err) -> Error(format_pg_error(err))
+                  }
+                }
+              }
+            }
+          }
+        }
+        Ok(_) -> Error("Рейс не найден")
+        Error(err) -> Error(format_pg_error(err))
+      }
+    }
+  }
+}
+
+pub fn list_reviews_for_shipment(
+  conn: pog.Connection,
+  shipment_id: String,
+) -> List(ShipmentReview) {
+  let sql =
+    "SELECT id::text, shipment_id::text, reviewer_org_id::text, target_org_id::text,
+            score, comment, dispute_status, created_at::text
+     FROM shipment_reviews
+     WHERE shipment_id = $1::uuid
+     ORDER BY created_at DESC"
+
+  case
+    pog.query(sql)
+    |> pog.parameter(pog.text(shipment_id))
+    |> pog.returning(review_row_decoder())
+    |> pog.execute(conn)
+  {
+    Ok(pog.Returned(_, rows)) -> rows
+    Error(_) -> []
+  }
+}
+
+fn bid_row_decoder() -> decode.Decoder(CargoBid) {
+  use id <- decode.field(0, decode.string)
+  use cargo_id <- decode.field(1, decode.string)
+  use carrier_org_id <- decode.field(2, decode.string)
+  use carrier_name <- decode.field(3, decode.string)
+  use ver_s <- decode.field(4, decode.string)
+  use carrier_rating <- decode.field(5, decode.float)
+  use vehicle_id <- decode.field(6, decode.optional(decode.string))
+  use driver_id <- decode.field(7, decode.optional(decode.string))
+  use offered_price_kzt <- decode.field(8, decode.int)
+  use estimated_days <- decode.field(9, decode.optional(decode.int))
+  use comment <- decode.field(10, decode.optional(decode.string))
+  use status <- decode.field(11, decode.string)
+  use created_at <- decode.field(12, decode.string)
+  decode.success(CargoBid(
+    id:,
+    cargo_id:,
+    carrier_org_id:,
+    carrier_name:,
+    carrier_verification: result.unwrap(
+      verification.from_string(ver_s),
+      verification.Unverified,
+    ),
+    carrier_rating:,
+    vehicle_id:,
+    driver_id:,
+    offered_price_kzt:,
+    estimated_days:,
+    comment:,
+    status:,
+    created_at:,
+  ))
+}
+
+fn shipment_row_decoder() -> decode.Decoder(ShipmentSummary) {
+  use id <- decode.field(0, decode.string)
+  use code <- decode.field(1, decode.string)
+  use origin_city <- decode.field(2, decode.string)
+  use destination_city <- decode.field(3, decode.string)
+  use stage_s <- decode.field(4, decode.string)
+  use pay_s <- decode.field(5, decode.string)
+  use agreed_price_kzt <- decode.field(6, decode.int)
+  use platform_fee_kzt <- decode.field(7, decode.int)
+  use carrier_payout_kzt <- decode.field(8, decode.int)
+  use gps_sharing_enabled <- decode.field(9, decode.bool)
+  decode.success(ShipmentSummary(
+    id:,
+    code:,
+    origin_city:,
+    destination_city:,
+    stage: result.unwrap(shipment.stage_from_string(stage_s), shipment.Agreed),
+    payment_model: result.unwrap(settlement.from_string(pay_s), settlement.Safe),
+    agreed_price_kzt:,
+    platform_fee_kzt:,
+    carrier_payout_kzt:,
+    gps_sharing_enabled:,
+  ))
+}
+
+fn review_row_decoder() -> decode.Decoder(ShipmentReview) {
+  use id <- decode.field(0, decode.string)
+  use shipment_id <- decode.field(1, decode.string)
+  use reviewer_org_id <- decode.field(2, decode.string)
+  use target_org_id <- decode.field(3, decode.string)
+  use score <- decode.field(4, decode.int)
+  use comment <- decode.field(5, decode.optional(decode.string))
+  use dispute_status <- decode.field(6, decode.string)
+  use created_at <- decode.field(7, decode.string)
+  decode.success(ShipmentReview(
+    id:,
+    shipment_id:,
+    reviewer_org_id:,
+    target_org_id:,
+    score:,
+    comment:,
+    dispute_status:,
+    created_at:,
+  ))
 }
 
 fn org_row_decoder() -> decode.Decoder(Organization) {

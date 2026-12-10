@@ -202,6 +202,43 @@ type matchedCargo = {
   reason: string,
 }
 
+type cargoBid = {
+  id: string,
+  cargo_id: string,
+  carrier_org_id: string,
+  carrier_name: string,
+  carrier_verification: verificationStatus,
+  carrier_rating: float,
+  vehicle_id: option<string>,
+  driver_id: option<string>,
+  offered_price_kzt: int,
+  estimated_days: option<int>,
+  comment: option<string>,
+  status: string,
+  created_at: string,
+}
+
+type shipmentReview = {
+  id: string,
+  shipment_id: string,
+  reviewer_org_id: string,
+  target_org_id: string,
+  score: int,
+  comment: option<string>,
+  dispute_status: string,
+  created_at: string,
+}
+
+type platformNotification = {
+  id: string,
+  org_id: string,
+  kind: string,
+  title: string,
+  body: string,
+  entity_id: option<string>,
+  created_at: string,
+}
+
 let roleLabelRu = (role: organizationRole): string =>
   switch role {
   | DirectShipper => "Прямой грузовладелец"
