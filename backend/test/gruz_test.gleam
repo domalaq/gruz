@@ -9,6 +9,7 @@ import gruz/auth/security
 import gruz/config
 import gruz/db/pg_repo.{NewBidInput, NewCargoInput, NewTruckInput}
 import gruz/db/pool
+import gruz/db/stage2_pg_repo.{NewCrmLeadInput}
 import gruz/db/store.{RegisterInput}
 import gruz/domain/bidding.{PlatformNotification}
 import gruz/domain/document.{DocumentRecord}
@@ -18,6 +19,7 @@ import gruz/domain/matching.{MatchCriteria}
 import gruz/domain/organization
 import gruz/domain/settlement
 import gruz/domain/shipment
+import gruz/domain/stage2
 import gruz/domain/verification
 import gruz/jobs/expiry_worker
 import gruz/web/seo
@@ -384,6 +386,130 @@ pub fn all_golden_fixtures_contract_roundtrip_test() {
     |> json.to_string
     |> json.parse(bidding.notification_decoder())
   assert reparsed_ntf == ntf
+
+  let assert Ok(raw_chat) =
+    simplifile.read("../contracts/fixtures/chat_message_sample.json")
+  let assert Ok(chat) = json.parse(raw_chat, stage2.chat_message_decoder())
+  let assert Ok(reparsed_chat) =
+    chat
+    |> stage2.chat_message_encoder
+    |> json.to_string
+    |> json.parse(stage2.chat_message_decoder())
+  assert reparsed_chat == chat
+
+  let assert Ok(raw_aud) =
+    simplifile.read("../contracts/fixtures/audit_event_sample.json")
+  let assert Ok(aud) = json.parse(raw_aud, stage2.audit_event_decoder())
+  let assert Ok(reparsed_aud) =
+    aud
+    |> stage2.audit_event_encoder
+    |> json.to_string
+    |> json.parse(stage2.audit_event_decoder())
+  assert reparsed_aud == aud
+
+  let assert Ok(raw_lead) =
+    simplifile.read("../contracts/fixtures/crm_lead_sample.json")
+  let assert Ok(lead) = json.parse(raw_lead, stage2.crm_lead_decoder())
+  let assert Ok(reparsed_lead) =
+    lead
+    |> stage2.crm_lead_encoder
+    |> json.to_string
+    |> json.parse(stage2.crm_lead_decoder())
+  assert reparsed_lead == lead
+
+  let assert Ok(raw_card) =
+    simplifile.read("../contracts/fixtures/unified_card_sample.json")
+  let assert Ok(ucard) = json.parse(raw_card, stage2.unified_card_decoder())
+  let assert Ok(reparsed_ucard) =
+    ucard
+    |> stage2.unified_card_encoder
+    |> json.to_string
+    |> json.parse(stage2.unified_card_decoder())
+  assert reparsed_ucard == ucard
+}
+
+pub fn stage2_unified_card_edoc_chat_archive_crm_test() {
+  let assert Ok(app_store) = store.start(None)
+
+  // Generate Contract-Order on GRZ-2026-0842
+  let assert Ok(doc) =
+    store.generate_shipment_doc(
+      app_store,
+      "GRZ-2026-0842",
+      "dogovor_zayavka",
+      "usr-demo-carrier",
+      "org-demo-carrier",
+      "owner",
+    )
+  assert doc.eds_signed == False
+  assert doc.retention_until == "2031-12-10"
+
+  // Sign with NCALayer CMS & enable Legal Hold
+  let assert Ok(signed) =
+    store.sign_document_eds(
+      app_store,
+      doc.id,
+      "Даурен Искаков",
+      "000000000000",
+      "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A_DEMO_CMS_SIGNATURE",
+    )
+  assert signed.eds_signed == True
+
+  let assert Ok(locked) = store.set_document_legal_hold(app_store, doc.id, True)
+  assert locked.legal_hold == True
+
+  // Send per-shipment chat message
+  let assert Ok(#(msg, _, _)) =
+    store.add_chat_message(
+      app_store,
+      "GRZ-2026-0842",
+      "usr-demo-carrier",
+      "Даурен Искаков",
+      "Перевозчик",
+      "text",
+      "Договор подписан ЭЦП, выезжаем на погрузку.",
+      Some(doc.id),
+    )
+  assert msg.attachment_doc_id == Some(doc.id)
+
+  // Unified Shipment Card aggregates shipment + docs + chat + audit
+  let assert Ok(card) = store.get_unified_card(app_store, "GRZ-2026-0842")
+  assert card.shipment.code == "GRZ-2026-0842"
+  assert card.documents != []
+  assert card.messages != []
+  assert card.audit_log != []
+
+  // 5-year Archive search finds contract by code/title
+  let found = store.search_archive(app_store, "0842", "contract")
+  assert found != []
+
+  // Internal Sales CRM: create lead, advance stage, log activity
+  let assert Ok(lead) =
+    store.add_crm_lead(
+      app_store,
+      NewCrmLeadInput(
+        company_name: "ТОО «КазАгроТрейд»",
+        bin_iin: Some("040240000122"),
+        segment: "shipper",
+        industry: "АПК и экспорт",
+        contact_name: "Марат Сериков",
+        phone: "+77015556677",
+        email: None,
+        manager_name: "Алия Нурпеисова",
+        proposal_summary: Some("Экспорт зерна и масла в КНР"),
+      ),
+    )
+  let assert Ok(won) = store.update_crm_stage(app_store, lead.id, "won")
+  assert won.stage == "won"
+  let assert Ok(act) =
+    store.add_crm_activity(
+      app_store,
+      lead.id,
+      "call",
+      "Подтвердили пилот на 15 рейсов",
+      "Алия Нурпеисова",
+    )
+  assert act.lead_id == lead.id
 }
 
 pub fn bidding_accept_ws_hub_and_confirmed_review_test() {
@@ -681,7 +807,77 @@ pub fn live_postgresql_18_postgis_integration_test() {
       assert pg_ship.stage == shipment.Agreed
       assert pg_ship.platform_fee_kzt == 22_000
 
+      // Test live PostgreSQL 18 Stage 2: Contract generation + EDS signing + Legal Hold + Chat + FTS Archive + CRM
+      let assert Ok(pg_doc) =
+        store.generate_shipment_doc(
+          app_store,
+          pg_ship.code,
+          "dogovor_zayavka",
+          user.id,
+          org.id,
+          "owner",
+        )
+      let assert Ok(pg_signed) =
+        store.sign_document_eds(
+          app_store,
+          pg_doc.id,
+          "Тест Постгрес",
+          test_bin,
+          "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A_PG18_CMS",
+        )
+      assert pg_signed.eds_signed == True
+      let assert Ok(pg_locked) =
+        store.set_document_legal_hold(app_store, pg_doc.id, True)
+      assert pg_locked.legal_hold == True
+      let assert Ok(#(_, _, _)) =
+        store.add_chat_message(
+          app_store,
+          pg_ship.code,
+          user.id,
+          "Тест Постгрес",
+          "owner",
+          "text",
+          "PG18 чат рейса работает!",
+          Some(pg_doc.id),
+        )
+      let assert Ok(pg_card) = store.get_unified_card(app_store, pg_ship.code)
+      assert pg_card.documents != []
+      assert pg_card.messages != []
+      let pg_archive = store.search_archive(app_store, pg_ship.code, "contract")
+      assert pg_archive != []
+
+      let assert Ok(pg_lead) =
+        store.add_crm_lead(
+          app_store,
+          NewCrmLeadInput(
+            company_name: "ТОО «PG18 CRM Тест»",
+            bin_iin: Some(test_bin),
+            segment: "shipper",
+            industry: "Стройматериалы",
+            contact_name: "Менеджер",
+            phone: unique_phone,
+            email: None,
+            manager_name: "Тест",
+            proposal_summary: Some("Пилот"),
+          ),
+        )
+      let assert Ok(pg_lead_won) =
+        store.update_crm_stage(app_store, pg_lead.id, "won")
+      assert pg_lead_won.stage == "won"
+
       // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM crm_leads WHERE id = $1::uuid")
+        |> pog.parameter(pog.text(pg_lead.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM documents WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
+      let _ =
+        pog.query("DELETE FROM shipment_messages WHERE shipment_id = $1::uuid")
+        |> pog.parameter(pog.text(pg_ship.id))
+        |> pog.execute(conn)
       let _ =
         pog.query("DELETE FROM shipment_audit_log WHERE shipment_id = $1::uuid")
         |> pog.parameter(pog.text(pg_ship.id))

@@ -7,8 +7,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/string
+import gruz/adapters/doc_generator
+import gruz/adapters/eds_verifier
 import gruz/auth/security
 import gruz/db/pg_repo.{type NewBidInput, type NewCargoInput, type NewTruckInput}
+import gruz/db/stage2_pg_repo.{type NewCrmLeadInput}
 import gruz/domain/bidding.{
   type CargoBid, type ShipmentReview, CargoBid, ShipmentReview,
 }
@@ -27,6 +30,11 @@ import gruz/domain/settlement
 import gruz/domain/shipment.{
   type CargoSummary, type ShipmentStage, type ShipmentSummary, CargoSummary,
   ShipmentSummary,
+}
+import gruz/domain/stage2.{
+  type ArchiveEntry, type AuditEvent, type ChatMessage, type CrmActivity,
+  type CrmLead, type UnifiedShipmentCard, ArchiveEntry, AuditEvent, ChatMessage,
+  CrmActivity, CrmLead, UnifiedShipmentCard,
 }
 import gruz/domain/verification.{type VerificationStatus}
 import pog
@@ -81,6 +89,11 @@ pub type StoreState {
     bids: List(CargoBid),
     shipments: List(MemShipmentMeta),
     reviews: List(ShipmentReview),
+    shipment_docs: Dict(String, List(String)),
+    messages: List(ChatMessage),
+    audit_log: List(AuditEvent),
+    crm_leads: List(CrmLead),
+    crm_activities: List(CrmActivity),
   )
 }
 
@@ -204,6 +217,60 @@ pub type Message {
     reply: Subject(Result(ShipmentSummary, String)),
   )
   HealthCheck(reply: Subject(#(String, Bool)))
+  GetUnifiedCard(
+    code: String,
+    reply: Subject(Result(UnifiedShipmentCard, String)),
+  )
+  AddChatMessage(
+    code: String,
+    sender_user_id: String,
+    sender_name: String,
+    sender_role_label: String,
+    message_kind: String,
+    body: String,
+    attachment_doc_id: Option(String),
+    reply: Subject(Result(#(ChatMessage, String, String), String)),
+  )
+  GenerateShipmentDoc(
+    code: String,
+    doc_kind: String,
+    actor_user_id: String,
+    actor_org_id: String,
+    actor_label: String,
+    reply: Subject(Result(DocumentRecord, String)),
+  )
+  SignDocumentEds(
+    doc_id: String,
+    signer_name: String,
+    signer_bin: String,
+    cms_b64: String,
+    reply: Subject(Result(DocumentRecord, String)),
+  )
+  SetDocumentLegalHold(
+    doc_id: String,
+    hold: Bool,
+    reply: Subject(Result(DocumentRecord, String)),
+  )
+  SearchArchive(
+    query: String,
+    category: String,
+    reply: Subject(List(ArchiveEntry)),
+  )
+  ListCrmLeads(reply: Subject(List(CrmLead)))
+  AddCrmLead(input: NewCrmLeadInput, reply: Subject(Result(CrmLead, String)))
+  UpdateCrmStage(
+    lead_id: String,
+    stage: String,
+    reply: Subject(Result(CrmLead, String)),
+  )
+  ListCrmActivities(lead_id: String, reply: Subject(List(CrmActivity)))
+  AddCrmActivity(
+    lead_id: String,
+    activity_kind: String,
+    body: String,
+    actor_name: String,
+    reply: Subject(Result(CrmActivity, String)),
+  )
 }
 
 pub type Store =
@@ -451,6 +518,126 @@ pub fn update_shipment_gps(
 
 pub fn health_check(store: Store) -> #(String, Bool) {
   process.call(store, 2000, fn(reply) { HealthCheck(reply:) })
+}
+
+pub fn get_unified_card(
+  store: Store,
+  code: String,
+) -> Result(UnifiedShipmentCard, String) {
+  process.call(store, 5000, fn(reply) { GetUnifiedCard(code:, reply:) })
+}
+
+pub fn add_chat_message(
+  store: Store,
+  code: String,
+  sender_user_id: String,
+  sender_name: String,
+  sender_role_label: String,
+  message_kind: String,
+  body: String,
+  attachment_doc_id: Option(String),
+) -> Result(#(ChatMessage, String, String), String) {
+  process.call(store, 5000, fn(reply) {
+    AddChatMessage(
+      code:,
+      sender_user_id:,
+      sender_name:,
+      sender_role_label:,
+      message_kind:,
+      body:,
+      attachment_doc_id:,
+      reply:,
+    )
+  })
+}
+
+pub fn generate_shipment_doc(
+  store: Store,
+  code: String,
+  doc_kind: String,
+  actor_user_id: String,
+  actor_org_id: String,
+  actor_label: String,
+) -> Result(DocumentRecord, String) {
+  process.call(store, 5000, fn(reply) {
+    GenerateShipmentDoc(
+      code:,
+      doc_kind:,
+      actor_user_id:,
+      actor_org_id:,
+      actor_label:,
+      reply:,
+    )
+  })
+}
+
+pub fn sign_document_eds(
+  store: Store,
+  doc_id: String,
+  signer_name: String,
+  signer_bin: String,
+  cms_b64: String,
+) -> Result(DocumentRecord, String) {
+  process.call(store, 5000, fn(reply) {
+    SignDocumentEds(doc_id:, signer_name:, signer_bin:, cms_b64:, reply:)
+  })
+}
+
+pub fn set_document_legal_hold(
+  store: Store,
+  doc_id: String,
+  hold: Bool,
+) -> Result(DocumentRecord, String) {
+  process.call(store, 5000, fn(reply) {
+    SetDocumentLegalHold(doc_id:, hold:, reply:)
+  })
+}
+
+pub fn search_archive(
+  store: Store,
+  query: String,
+  category: String,
+) -> List(ArchiveEntry) {
+  process.call(store, 5000, fn(reply) {
+    SearchArchive(query:, category:, reply:)
+  })
+}
+
+pub fn list_crm_leads(store: Store) -> List(CrmLead) {
+  process.call(store, 5000, fn(reply) { ListCrmLeads(reply:) })
+}
+
+pub fn add_crm_lead(
+  store: Store,
+  input: NewCrmLeadInput,
+) -> Result(CrmLead, String) {
+  process.call(store, 5000, fn(reply) { AddCrmLead(input:, reply:) })
+}
+
+pub fn update_crm_stage(
+  store: Store,
+  lead_id: String,
+  stage: String,
+) -> Result(CrmLead, String) {
+  process.call(store, 5000, fn(reply) {
+    UpdateCrmStage(lead_id:, stage:, reply:)
+  })
+}
+
+pub fn list_crm_activities(store: Store, lead_id: String) -> List(CrmActivity) {
+  process.call(store, 5000, fn(reply) { ListCrmActivities(lead_id:, reply:) })
+}
+
+pub fn add_crm_activity(
+  store: Store,
+  lead_id: String,
+  activity_kind: String,
+  body: String,
+  actor_name: String,
+) -> Result(CrmActivity, String) {
+  process.call(store, 5000, fn(reply) {
+    AddCrmActivity(lead_id:, activity_kind:, body:, actor_name:, reply:)
+  })
 }
 
 fn handle_message(
@@ -1501,6 +1688,533 @@ fn handle_message(
           actor.continue(state)
         }
       }
+
+    GetUnifiedCard(code, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage2_pg_repo.get_unified_card(conn, code))
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Карточка перевозки не найдена"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let #(sh_name, sh_bin) = case
+                dict.get(state.orgs, meta.shipper_org_id)
+              {
+                Ok(o) -> #(o.name, o.bin_iin)
+                Error(Nil) -> #("Заказчик", "000000000000")
+              }
+              let #(cr_name, cr_bin) = case
+                dict.get(state.orgs, meta.carrier_org_id)
+              {
+                Ok(o) -> #(o.name, o.bin_iin)
+                Error(Nil) -> #("Перевозчик", "000000000000")
+              }
+              let doc_ids = case
+                dict.get(state.shipment_docs, meta.summary.id)
+              {
+                Ok(ids) -> ids
+                Error(Nil) -> []
+              }
+              let docs =
+                list.filter(state.documents, fn(d) {
+                  list.contains(doc_ids, d.id)
+                })
+              let msgs =
+                list.filter(state.messages, fn(m) {
+                  m.shipment_id == meta.summary.id
+                })
+                |> list.reverse
+              let audit =
+                list.filter(state.audit_log, fn(a) {
+                  a.shipment_id == meta.summary.id
+                })
+              let revs =
+                list.filter(state.reviews, fn(r) {
+                  r.shipment_id == meta.summary.id
+                })
+              process.send(
+                reply,
+                Ok(UnifiedShipmentCard(
+                  shipment: meta.summary,
+                  shipper_name: sh_name,
+                  shipper_bin: sh_bin,
+                  carrier_name: cr_name,
+                  carrier_bin: cr_bin,
+                  documents: docs,
+                  messages: msgs,
+                  audit_log: audit,
+                  reviews: revs,
+                )),
+              )
+              actor.continue(state)
+            }
+          }
+        }
+      }
+
+    AddChatMessage(
+      code,
+      sender_user_id,
+      sender_name,
+      sender_role_label,
+      message_kind,
+      body,
+      attachment_doc_id,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.add_chat_message(
+              conn,
+              code,
+              sender_user_id,
+              sender_name,
+              sender_role_label,
+              message_kind,
+              body,
+              attachment_doc_id,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let msg =
+                ChatMessage(
+                  id: security.random_id("msg"),
+                  shipment_id: meta.summary.id,
+                  sender_name:,
+                  sender_role_label:,
+                  message_kind:,
+                  body:,
+                  attachment_doc_id:,
+                  created_at: "2026-12-10T16:10:00Z",
+                )
+              let next = StoreState(..state, messages: [msg, ..state.messages])
+              process.send(
+                reply,
+                Ok(#(msg, meta.shipper_org_id, meta.carrier_org_id)),
+              )
+              actor.continue(next)
+            }
+          }
+        }
+      }
+
+    GenerateShipmentDoc(
+      code,
+      doc_kind,
+      actor_user_id,
+      actor_org_id,
+      actor_label,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.generate_shipment_document(
+              conn,
+              code,
+              doc_kind,
+              actor_user_id,
+              actor_org_id,
+              actor_label,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.shipments, fn(m) { m.summary.code == code }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Рейс не найден"))
+              actor.continue(state)
+            }
+            Ok(meta) -> {
+              let #(sh_name, sh_bin) = case
+                dict.get(state.orgs, meta.shipper_org_id)
+              {
+                Ok(o) -> #(o.name, o.bin_iin)
+                Error(Nil) -> #("Заказчик", "000000000000")
+              }
+              let #(cr_name, cr_bin) = case
+                dict.get(state.orgs, meta.carrier_org_id)
+              {
+                Ok(o) -> #(o.name, o.bin_iin)
+                Error(Nil) -> #("Перевозчик", "000000000000")
+              }
+              case
+                doc_generator.generate(
+                  doc_kind,
+                  meta.summary,
+                  sh_name,
+                  sh_bin,
+                  cr_name,
+                  cr_bin,
+                  "2026-12-10",
+                )
+              {
+                Error(e) -> {
+                  process.send(reply, Error(e))
+                  actor.continue(state)
+                }
+                Ok(gen) -> {
+                  let doc =
+                    DocumentRecord(
+                      id: security.random_id("doc"),
+                      organization_id: actor_org_id,
+                      category: gen.category,
+                      doc_type: gen.doc_type,
+                      title: gen.title,
+                      s3_bucket: "gruz-legal-archive-5y",
+                      s3_key: gen.s3_key,
+                      mime_type: "application/pdf",
+                      eds_signed: False,
+                      expires_at: None,
+                      retention_until: gen.retention_until,
+                      legal_hold: False,
+                    )
+                  let prev_ids = case
+                    dict.get(state.shipment_docs, meta.summary.id)
+                  {
+                    Ok(ids) -> ids
+                    Error(Nil) -> []
+                  }
+                  let ev =
+                    AuditEvent(
+                      id: list.length(state.audit_log) + 1,
+                      shipment_id: meta.summary.id,
+                      actor_label:,
+                      event_type: "document_generated",
+                      summary: "Сформирован документ: " <> doc.title,
+                      created_at: "2026-12-10T16:15:00Z",
+                    )
+                  let next =
+                    StoreState(
+                      ..state,
+                      documents: [doc, ..state.documents],
+                      shipment_docs: dict.insert(
+                        state.shipment_docs,
+                        meta.summary.id,
+                        [doc.id, ..prev_ids],
+                      ),
+                      audit_log: [ev, ..state.audit_log],
+                    )
+                  process.send(reply, Ok(doc))
+                  actor.continue(next)
+                }
+              }
+            }
+          }
+        }
+      }
+
+    SignDocumentEds(doc_id, signer_name, signer_bin, cms_b64, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.sign_document_eds(
+              conn,
+              doc_id,
+              signer_name,
+              signer_bin,
+              cms_b64,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case
+            eds_verifier.verify_cms_signature(
+              cms_b64,
+              signer_name,
+              signer_bin,
+              "2026-12-10",
+            )
+          {
+            Error(e) -> {
+              process.send(reply, Error(e))
+              actor.continue(state)
+            }
+            Ok(_) ->
+              case list.find(state.documents, fn(d) { d.id == doc_id }) {
+                Error(Nil) -> {
+                  process.send(reply, Error("Документ не найден"))
+                  actor.continue(state)
+                }
+                Ok(doc) -> {
+                  let signed_doc = DocumentRecord(..doc, eds_signed: True)
+                  let next_docs =
+                    list.map(state.documents, fn(d) {
+                      case d.id == doc_id {
+                        True -> signed_doc
+                        False -> d
+                      }
+                    })
+                  let linked_ship =
+                    state.shipment_docs
+                    |> dict.to_list
+                    |> list.find(fn(pair) { list.contains(pair.1, doc_id) })
+                  let next_audit = case linked_ship {
+                    Ok(#(sid, _)) -> [
+                      AuditEvent(
+                        id: list.length(state.audit_log) + 1,
+                        shipment_id: sid,
+                        actor_label: signer_name,
+                        event_type: "document_signed_eds",
+                        summary: "Подписан ЭЦП: " <> doc.title,
+                        created_at: "2026-12-10T16:16:00Z",
+                      ),
+                      ..state.audit_log
+                    ]
+                    Error(Nil) -> state.audit_log
+                  }
+                  process.send(reply, Ok(signed_doc))
+                  actor.continue(
+                    StoreState(
+                      ..state,
+                      documents: next_docs,
+                      audit_log: next_audit,
+                    ),
+                  )
+                }
+              }
+          }
+        }
+      }
+
+    SetDocumentLegalHold(doc_id, hold, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.set_document_legal_hold(conn, doc_id, hold),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.documents, fn(d) { d.id == doc_id }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Документ не найден"))
+              actor.continue(state)
+            }
+            Ok(doc) -> {
+              let updated = DocumentRecord(..doc, legal_hold: hold)
+              let next_docs =
+                list.map(state.documents, fn(d) {
+                  case d.id == doc_id {
+                    True -> updated
+                    False -> d
+                  }
+                })
+              let linked_ship =
+                state.shipment_docs
+                |> dict.to_list
+                |> list.find(fn(pair) { list.contains(pair.1, doc_id) })
+              let next_audit = case linked_ship {
+                Ok(#(sid, _)) -> [
+                  AuditEvent(
+                    id: list.length(state.audit_log) + 1,
+                    shipment_id: sid,
+                    actor_label: "Архив 5 лет",
+                    event_type: "document_legal_hold",
+                    summary: case hold {
+                      True -> "Активирован Legal Hold: " <> doc.title
+                      False -> "Снят Legal Hold: " <> doc.title
+                    },
+                    created_at: "2026-12-10T16:17:00Z",
+                  ),
+                  ..state.audit_log
+                ]
+                Error(Nil) -> state.audit_log
+              }
+              process.send(reply, Ok(updated))
+              actor.continue(
+                StoreState(..state, documents: next_docs, audit_log: next_audit),
+              )
+            }
+          }
+        }
+      }
+
+    SearchArchive(query, category, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.search_archive(conn, query, category),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let q = string.lowercase(string.trim(query))
+          let entries =
+            state.documents
+            |> list.filter(fn(d) {
+              let ok_cat =
+                category == "" || category == "ALL" || d.category == category
+              let org = dict.get(state.orgs, d.organization_id)
+              let org_str = case org {
+                Ok(o) -> string.lowercase(o.name <> " " <> o.bin_iin)
+                Error(Nil) -> ""
+              }
+              let ok_q =
+                q == ""
+                || string.contains(string.lowercase(d.title), q)
+                || string.contains(string.lowercase(d.s3_key), q)
+                || string.contains(org_str, q)
+              ok_cat && ok_q
+            })
+            |> list.map(fn(d) {
+              let #(org_name, org_bin) = case
+                dict.get(state.orgs, d.organization_id)
+              {
+                Ok(o) -> #(o.name, o.bin_iin)
+                Error(Nil) -> #("Компания", "")
+              }
+              ArchiveEntry(
+                document: d,
+                shipment_code: Some("GRZ-2026-0842"),
+                org_name:,
+                org_bin:,
+                route_label: Some("Алматы → Урумчи"),
+              )
+            })
+          process.send(reply, entries)
+          actor.continue(state)
+        }
+      }
+
+    ListCrmLeads(reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage2_pg_repo.list_crm_leads(conn))
+          actor.continue(state)
+        }
+        None -> {
+          process.send(reply, state.crm_leads)
+          actor.continue(state)
+        }
+      }
+
+    AddCrmLead(input, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage2_pg_repo.insert_crm_lead(conn, input))
+          actor.continue(state)
+        }
+        None -> {
+          let lead =
+            CrmLead(
+              id: security.random_id("lead"),
+              company_name: input.company_name,
+              bin_iin: input.bin_iin,
+              segment: input.segment,
+              industry: input.industry,
+              contact_name: input.contact_name,
+              phone: input.phone,
+              email: input.email,
+              stage: "new",
+              manager_name: input.manager_name,
+              proposal_summary: input.proposal_summary,
+              next_action_at: Some("2026-12-12T10:00:00Z"),
+              created_at: "2026-12-10T16:20:00Z",
+            )
+          let next = StoreState(..state, crm_leads: [lead, ..state.crm_leads])
+          process.send(reply, Ok(lead))
+          actor.continue(next)
+        }
+      }
+
+    UpdateCrmStage(lead_id, stage, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.update_crm_lead_stage(conn, lead_id, stage),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          case list.find(state.crm_leads, fn(l) { l.id == lead_id }) {
+            Error(Nil) -> {
+              process.send(reply, Error("Клиент в CRM не найден"))
+              actor.continue(state)
+            }
+            Ok(lead) -> {
+              let updated = CrmLead(..lead, stage: stage)
+              let next_leads =
+                list.map(state.crm_leads, fn(l) {
+                  case l.id == lead_id {
+                    True -> updated
+                    False -> l
+                  }
+                })
+              process.send(reply, Ok(updated))
+              actor.continue(StoreState(..state, crm_leads: next_leads))
+            }
+          }
+        }
+      }
+
+    ListCrmActivities(lead_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage2_pg_repo.list_crm_activities(conn, lead_id))
+          actor.continue(state)
+        }
+        None -> {
+          let items =
+            list.filter(state.crm_activities, fn(a) { a.lead_id == lead_id })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    AddCrmActivity(lead_id, activity_kind, body, actor_name, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage2_pg_repo.insert_crm_activity(
+              conn,
+              lead_id,
+              activity_kind,
+              body,
+              actor_name,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let act =
+            CrmActivity(
+              id: security.random_id("act"),
+              lead_id:,
+              activity_kind:,
+              body:,
+              actor_name:,
+              created_at: "2026-12-10T16:25:00Z",
+            )
+          let next =
+            StoreState(..state, crm_activities: [act, ..state.crm_activities])
+          process.send(reply, Ok(act))
+          actor.continue(next)
+        }
+      }
   }
 }
 
@@ -1803,6 +2517,73 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
       corridor: "KZ",
     )
 
+  let demo_contract =
+    DocumentRecord(
+      id: "doc-demo-contract-0842",
+      organization_id: org_id,
+      category: "contract",
+      doc_type: "dogovor_zayavka",
+      title: "Договор-заявка №DZ-GRZ-2026-0842 (Алматы → Урумчи)",
+      s3_bucket: "gruz-legal-archive-5y",
+      s3_key: "shipments/GRZ-2026-0842/contract/DZ-GRZ-2026-0842.pdf",
+      mime_type: "application/pdf",
+      eds_signed: True,
+      expires_at: None,
+      retention_until: "2031-12-10",
+      legal_hold: False,
+    )
+
+  let demo_msg =
+    ChatMessage(
+      id: "msg-demo-1",
+      shipment_id: "019b04e8-7c10-7000-8000-000000000842",
+      sender_name: "Серик Нурланов",
+      sender_role_label: "Водитель",
+      message_kind: "text",
+      body: "Прибыл на ПП «Нур Жолы», талон CarGoRuqsat подтверждён.",
+      attachment_doc_id: None,
+      created_at: "2026-12-10T09:50:00Z",
+    )
+
+  let demo_audit =
+    AuditEvent(
+      id: 1,
+      shipment_id: "019b04e8-7c10-7000-8000-000000000842",
+      actor_label: "Система ГРУЗ.КОМ",
+      event_type: "document_signed_eds",
+      summary: "Договор-заявка №DZ-GRZ-2026-0842 подписан ЭЦП с двух сторон",
+      created_at: "2026-12-09T16:05:00Z",
+    )
+
+  let demo_lead =
+    CrmLead(
+      id: "lead-demo-1",
+      company_name: "АО «КазМеталлПром»",
+      bin_iin: Some("040240000122"),
+      segment: "shipper",
+      industry: "Металлургия",
+      contact_name: "Ермек Касымов",
+      phone: "+77012223344",
+      email: Some("logistics@kazmetall.kz"),
+      stage: "proposal_sent",
+      manager_name: "Алия Нурпеисова",
+      proposal_summary: Some(
+        "40 рейсов/мес Алматы ↔ Новосибирск по модели SAFE",
+      ),
+      next_action_at: Some("2026-12-11T11:00:00Z"),
+      created_at: "2026-12-09T10:00:00Z",
+    )
+
+  let demo_crm_act =
+    CrmActivity(
+      id: "act-demo-1",
+      lead_id: "lead-demo-1",
+      activity_kind: "proposal",
+      body: "Отправлено КП на корпоративный тариф и расчёты SAFE.",
+      actor_name: "Алия Нурпеисова",
+      created_at: "2026-12-09T14:30:00Z",
+    )
+
   StoreState(
     pg: pg,
     orgs: dict.from_list([#(org_id, demo_org)]),
@@ -1812,7 +2593,7 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     vehicles: [demo_vehicle],
     drivers: [demo_driver],
     calendar: [demo_cal],
-    documents: [demo_doc],
+    documents: [demo_contract, demo_doc],
     cargos: demo_cargos,
     cargo_owners: dict.from_list([
       #("019b04e8-7c10-7000-8000-000000000901", org_id),
@@ -1822,5 +2603,12 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     bids: [],
     shipments: [demo_ship, demo_delivered_ship],
     reviews: [],
+    shipment_docs: dict.from_list([
+      #("019b04e8-7c10-7000-8000-000000000842", ["doc-demo-contract-0842"]),
+    ]),
+    messages: [demo_msg],
+    audit_log: [demo_audit],
+    crm_leads: [demo_lead],
+    crm_activities: [demo_crm_act],
   )
 }

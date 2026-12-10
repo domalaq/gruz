@@ -1,0 +1,10 @@
+{
+  "id": "msg-demo-1",
+  "shipment_id": "019b04e8-7c10-7000-8000-000000000842",
+  "sender_name": "Серик Нурланов",
+  "sender_role_label": "Водитель",
+  "message_kind": "text",
+  "body": "Прибыл на ПП «Нур Жолы», талон CarGoRuqsat подтверждён.",
+  "attachment_doc_id": null,
+  "created_at": "2026-12-10T09:50:00Z"
+}

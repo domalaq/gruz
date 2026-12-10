@@ -13,6 +13,7 @@ import gruz/adapters/ps_s3
 import gruz/auth/security.{type TokenClaims, TokenClaims}
 import gruz/config.{type AppConfig}
 import gruz/db/pg_repo.{NewBidInput, NewCargoInput, NewTruckInput}
+import gruz/db/stage2_pg_repo.{NewCrmLeadInput}
 import gruz/db/store.{type Store, RegisterInput}
 import gruz/domain/bidding.{PlatformNotification}
 import gruz/domain/document.{DocumentRecord}
@@ -22,6 +23,7 @@ import gruz/domain/matching.{MatchCriteria}
 import gruz/domain/organization.{AuthSession}
 import gruz/domain/settlement
 import gruz/domain/shipment.{ShipmentSummary}
+import gruz/domain/stage2
 import gruz/domain/verification
 import gruz/web/seo
 import gruz/web/ws_hub.{type WsHub}
@@ -98,6 +100,14 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
       accept_bid_handler(req, ctx, bid_id)
     http.Get, ["api", "v1", "shipments"] -> list_shipments_handler(req, ctx)
     http.Get, ["api", "v1", "shipments", code] -> get_shipment_handler(code)
+    http.Get, ["api", "v1", "shipments", code, "card"] ->
+      get_unified_card_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "chat"] ->
+      add_chat_message_handler(req, ctx, code)
+    http.Post, ["api", "v1", "shipments", code, "documents", "generate"] ->
+      generate_doc_handler(req, ctx, code)
+    http.Get, ["api", "v1", "shipments", code, "documents", "export"] ->
+      export_shipment_docs_handler(req, ctx, code)
     http.Post, ["api", "v1", "shipments", code, "stage"] ->
       advance_stage_handler(req, ctx, code)
     http.Post, ["api", "v1", "shipments", code, "gps"] ->
@@ -108,6 +118,22 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
       create_review_handler(req, ctx, shipment_id)
     http.Get, ["api", "v1", "notifications"] ->
       list_notifications_handler(req, ctx)
+
+    // Stage 2: EDS Signing, Legal Hold, 5-Year Archive Search & Sales CRM
+    http.Post, ["api", "v1", "documents", doc_id, "sign-eds"] ->
+      sign_eds_handler(req, ctx, doc_id)
+    http.Post, ["api", "v1", "documents", doc_id, "legal-hold"] ->
+      legal_hold_handler(req, ctx, doc_id)
+    http.Get, ["api", "v1", "archive", "search"] ->
+      archive_search_handler(req, ctx)
+    http.Get, ["api", "v1", "crm", "leads"] -> list_crm_leads_handler(req, ctx)
+    http.Post, ["api", "v1", "crm", "leads"] -> add_crm_lead_handler(req, ctx)
+    http.Post, ["api", "v1", "crm", "leads", lead_id, "stage"] ->
+      update_crm_stage_handler(req, ctx, lead_id)
+    http.Get, ["api", "v1", "crm", "leads", lead_id, "activities"] ->
+      list_crm_activities_handler(req, ctx, lead_id)
+    http.Post, ["api", "v1", "crm", "leads", lead_id, "activities"] ->
+      add_crm_activity_handler(req, ctx, lead_id)
 
     // SEO SSR Corridor Pages (Spec 23.4)
     http.Get, ["routes"] -> seo_corridor_page("kz", ctx)
@@ -1285,6 +1311,387 @@ fn list_notifications_handler(req: Request, ctx: Context) -> Response {
   json.object([#("items", json.array(items, bidding.notification_encoder))])
   |> json.to_string
   |> wisp.json_response(200)
+}
+
+fn get_unified_card_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  case store.get_unified_card(ctx.store, code) {
+    Error(msg) -> error_json(404, msg)
+    Ok(card) ->
+      card
+      |> stage2.unified_card_encoder
+      |> json.to_string
+      |> wisp.json_response(200)
+  }
+}
+
+fn add_chat_message_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use message_kind <- decode.optional_field(
+      "message_kind",
+      "text",
+      decode.string,
+    )
+    use text <- decode.field("body", decode.string)
+    use attachment_doc_id <- decode.optional_field(
+      "attachment_doc_id",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(message_kind, text, attachment_doc_id))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Введите текст сообщения")
+    Ok(#(kind, text, attach_id)) -> {
+      let #(sender_name, role_label) = case
+        store.get_session(ctx.store, claims.user_id)
+      {
+        Ok(#(u, _)) -> #(u.full_name, u.user_role)
+        Error(Nil) -> #("Участник", claims.user_role)
+      }
+      case
+        store.add_chat_message(
+          ctx.store,
+          code,
+          claims.user_id,
+          sender_name,
+          role_label,
+          kind,
+          text,
+          attach_id,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(#(msg, sh_org, cr_org)) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: sh_org,
+              kind: "chat_message",
+              title: "Новое сообщение по рейсу " <> code,
+              body: sender_name <> ": " <> text,
+              entity_id: Some(code),
+              created_at: msg.created_at,
+            ),
+          )
+          case cr_org != sh_org {
+            True ->
+              ws_hub.publish(
+                ctx.hub,
+                PlatformNotification(
+                  id: security.random_id("ntf"),
+                  org_id: cr_org,
+                  kind: "chat_message",
+                  title: "Новое сообщение по рейсу " <> code,
+                  body: sender_name <> ": " <> text,
+                  entity_id: Some(code),
+                  created_at: msg.created_at,
+                ),
+              )
+            False -> Nil
+          }
+          msg
+          |> stage2.chat_message_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+    }
+  }
+}
+
+fn generate_doc_handler(req: Request, ctx: Context, code: String) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use doc_kind <- decode.field("doc_kind", decode.string)
+    decode.success(doc_kind)
+  }
+  case json.parse(body, decoder) {
+    Error(_) ->
+      error_json(400, "Укажите doc_kind (dogovor_zayavka | avr | cmr_draft)")
+    Ok(doc_kind) ->
+      case
+        store.generate_shipment_doc(
+          ctx.store,
+          code,
+          doc_kind,
+          claims.user_id,
+          claims.org_id,
+          claims.user_role,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(doc) ->
+          doc
+          |> document.document_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+  }
+}
+
+fn export_shipment_docs_handler(
+  req: Request,
+  ctx: Context,
+  code: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  case store.get_unified_card(ctx.store, code) {
+    Error(msg) -> error_json(404, msg)
+    Ok(card) ->
+      json.object([
+        #("archive_package", json.string(code <> "_documents_bundle.zip")),
+        #("shipment_code", json.string(code)),
+        #("document_count", json.int(list.length(card.documents))),
+        #("documents", json.array(card.documents, document.document_encoder)),
+      ])
+      |> json.to_string
+      |> wisp.json_response(200)
+  }
+}
+
+fn sign_eds_handler(req: Request, ctx: Context, doc_id: String) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use cms_signature <- decode.field("cms_signature", decode.string)
+    decode.success(cms_signature)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Передайте cms_signature от NCALayer")
+    Ok(cms_sig) -> {
+      let #(signer_name, signer_bin) = case
+        store.get_session(ctx.store, claims.user_id)
+      {
+        Ok(#(u, o)) -> #(u.full_name, o.bin_iin)
+        Error(Nil) -> #("Подписант", "000000000000")
+      }
+      case
+        store.sign_document_eds(
+          ctx.store,
+          doc_id,
+          signer_name,
+          signer_bin,
+          cms_sig,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(signed) ->
+          signed
+          |> document.document_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+    }
+  }
+}
+
+fn legal_hold_handler(req: Request, ctx: Context, doc_id: String) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use legal_hold <- decode.field("legal_hold", decode.bool)
+    decode.success(legal_hold)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите legal_hold: true | false")
+    Ok(hold) ->
+      case store.set_document_legal_hold(ctx.store, doc_id, hold) {
+        Error(msg) -> error_json(404, msg)
+        Ok(updated) ->
+          updated
+          |> document.document_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+  }
+}
+
+fn archive_search_handler(req: Request, ctx: Context) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let params = wisp.get_query(req)
+  let q = result.unwrap(list.key_find(params, "q"), "")
+  let category = result.unwrap(list.key_find(params, "category"), "ALL")
+  let items = store.search_archive(ctx.store, q, category)
+  json.object([#("items", json.array(items, stage2.archive_entry_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn list_crm_leads_handler(req: Request, ctx: Context) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let items = store.list_crm_leads(ctx.store)
+  json.object([#("items", json.array(items, stage2.crm_lead_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_crm_lead_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use company_name <- decode.field("company_name", decode.string)
+    use bin_iin <- decode.optional_field(
+      "bin_iin",
+      None,
+      decode.optional(decode.string),
+    )
+    use segment <- decode.field("segment", decode.string)
+    use industry <- decode.optional_field(
+      "industry",
+      "Логистика",
+      decode.string,
+    )
+    use contact_name <- decode.field("contact_name", decode.string)
+    use phone <- decode.field("phone", decode.string)
+    use email <- decode.optional_field(
+      "email",
+      None,
+      decode.optional(decode.string),
+    )
+    use proposal_summary <- decode.optional_field(
+      "proposal_summary",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(
+      company_name,
+      bin_iin,
+      segment,
+      industry,
+      contact_name,
+      phone,
+      email,
+      proposal_summary,
+    ))
+  }
+
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные клиента CRM")
+    Ok(#(
+      company_name,
+      bin_iin,
+      segment,
+      industry,
+      contact_name,
+      phone,
+      email,
+      proposal_summary,
+    )) -> {
+      let manager_name = case store.get_session(ctx.store, claims.user_id) {
+        Ok(#(u, _)) -> u.full_name
+        Error(Nil) -> "Менеджер ГРУЗ.КОМ"
+      }
+      case
+        store.add_crm_lead(
+          ctx.store,
+          NewCrmLeadInput(
+            company_name:,
+            bin_iin:,
+            segment:,
+            industry:,
+            contact_name:,
+            phone:,
+            email:,
+            manager_name:,
+            proposal_summary:,
+          ),
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) ->
+          created
+          |> stage2.crm_lead_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+    }
+  }
+}
+
+fn update_crm_stage_handler(
+  req: Request,
+  ctx: Context,
+  lead_id: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use stage <- decode.field("stage", decode.string)
+    decode.success(stage)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите stage")
+    Ok(stage) ->
+      case store.update_crm_stage(ctx.store, lead_id, stage) {
+        Error(msg) -> error_json(404, msg)
+        Ok(updated) ->
+          updated
+          |> stage2.crm_lead_encoder
+          |> json.to_string
+          |> wisp.json_response(200)
+      }
+  }
+}
+
+fn list_crm_activities_handler(
+  req: Request,
+  ctx: Context,
+  lead_id: String,
+) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let items = store.list_crm_activities(ctx.store, lead_id)
+  json.object([#("items", json.array(items, stage2.crm_activity_encoder))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn add_crm_activity_handler(
+  req: Request,
+  ctx: Context,
+  lead_id: String,
+) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use activity_kind <- decode.optional_field(
+      "activity_kind",
+      "note",
+      decode.string,
+    )
+    use text <- decode.field("body", decode.string)
+    decode.success(#(activity_kind, text))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите текст заметки / переговоров")
+    Ok(#(kind, text)) -> {
+      let actor = case store.get_session(ctx.store, claims.user_id) {
+        Ok(#(u, _)) -> u.full_name
+        Error(Nil) -> "Менеджер"
+      }
+      case store.add_crm_activity(ctx.store, lead_id, kind, text, actor) {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) ->
+          created
+          |> stage2.crm_activity_encoder
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+    }
+  }
 }
 
 fn get_shipment_handler(code: String) -> Response {

@@ -268,6 +268,79 @@ let platformNotificationListSchema = S.object(s =>
   s.field("items", S.array(platformNotificationSchema))
 )
 
+let chatMessageSchema: S.t<Domain.chatMessage> = S.object((s): Domain.chatMessage => {
+  id: s.field("id", S.string),
+  shipment_id: s.field("shipment_id", S.string),
+  sender_name: s.field("sender_name", S.string),
+  sender_role_label: s.field("sender_role_label", S.string),
+  message_kind: s.field("message_kind", S.string),
+  body: s.field("body", S.string),
+  attachment_doc_id: s.field("attachment_doc_id", S.null(S.string)),
+  created_at: s.field("created_at", S.string),
+})
+
+let auditEventSchema: S.t<Domain.auditEvent> = S.object((s): Domain.auditEvent => {
+  id: s.field("id", S.int),
+  shipment_id: s.field("shipment_id", S.string),
+  actor_label: s.field("actor_label", S.string),
+  event_type: s.field("event_type", S.string),
+  summary: s.field("summary", S.string),
+  created_at: s.field("created_at", S.string),
+})
+
+let unifiedCardSchema: S.t<Domain.unifiedShipmentCard> = S.object(
+  (s): Domain.unifiedShipmentCard => {
+    shipment: s.field("shipment", shipmentSummarySchema),
+    shipper_name: s.field("shipper_name", S.string),
+    shipper_bin: s.field("shipper_bin", S.string),
+    carrier_name: s.field("carrier_name", S.string),
+    carrier_bin: s.field("carrier_bin", S.string),
+    documents: s.field("documents", S.array(documentSchema)),
+    messages: s.field("messages", S.array(chatMessageSchema)),
+    audit_log: s.field("audit_log", S.array(auditEventSchema)),
+    reviews: s.field("reviews", S.array(shipmentReviewSchema)),
+  },
+)
+
+let archiveEntrySchema: S.t<Domain.archiveEntry> = S.object((s): Domain.archiveEntry => {
+  document: s.field("document", documentSchema),
+  shipment_code: s.field("shipment_code", S.null(S.string)),
+  org_name: s.field("org_name", S.string),
+  org_bin: s.field("org_bin", S.string),
+  route_label: s.field("route_label", S.null(S.string)),
+})
+
+let archiveListSchema = S.object(s => s.field("items", S.array(archiveEntrySchema)))
+
+let crmLeadSchema: S.t<Domain.crmLead> = S.object((s): Domain.crmLead => {
+  id: s.field("id", S.string),
+  company_name: s.field("company_name", S.string),
+  bin_iin: s.field("bin_iin", S.null(S.string)),
+  segment: s.field("segment", S.string),
+  industry: s.field("industry", S.string),
+  contact_name: s.field("contact_name", S.string),
+  phone: s.field("phone", S.string),
+  email: s.field("email", S.null(S.string)),
+  stage: s.field("stage", S.string),
+  manager_name: s.field("manager_name", S.string),
+  proposal_summary: s.field("proposal_summary", S.null(S.string)),
+  next_action_at: s.field("next_action_at", S.null(S.string)),
+  created_at: s.field("created_at", S.string),
+})
+
+let crmLeadListSchema = S.object(s => s.field("items", S.array(crmLeadSchema)))
+
+let crmActivitySchema: S.t<Domain.crmActivity> = S.object((s): Domain.crmActivity => {
+  id: s.field("id", S.string),
+  lead_id: s.field("lead_id", S.string),
+  activity_kind: s.field("activity_kind", S.string),
+  body: s.field("body", S.string),
+  actor_name: s.field("actor_name", S.string),
+  created_at: s.field("created_at", S.string),
+})
+
+let crmActivityListSchema = S.object(s => s.field("items", S.array(crmActivitySchema)))
+
 let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
   S.parseJsonStringOrThrow(rawJson, authSessionSchema)
 
@@ -345,3 +418,24 @@ let parseNotificationJson = (rawJson: string): Domain.platformNotification =>
 
 let parseNotificationListJson = (rawJson: string): array<Domain.platformNotification> =>
   S.parseJsonStringOrThrow(rawJson, platformNotificationListSchema)
+
+let parseChatMessageJson = (rawJson: string): Domain.chatMessage =>
+  S.parseJsonStringOrThrow(rawJson, chatMessageSchema)
+
+let parseAuditEventJson = (rawJson: string): Domain.auditEvent =>
+  S.parseJsonStringOrThrow(rawJson, auditEventSchema)
+
+let parseUnifiedCardJson = (rawJson: string): Domain.unifiedShipmentCard =>
+  S.parseJsonStringOrThrow(rawJson, unifiedCardSchema)
+
+let parseArchiveListJson = (rawJson: string): array<Domain.archiveEntry> =>
+  S.parseJsonStringOrThrow(rawJson, archiveListSchema)
+
+let parseCrmLeadJson = (rawJson: string): Domain.crmLead =>
+  S.parseJsonStringOrThrow(rawJson, crmLeadSchema)
+
+let parseCrmLeadListJson = (rawJson: string): array<Domain.crmLead> =>
+  S.parseJsonStringOrThrow(rawJson, crmLeadListSchema)
+
+let parseCrmActivityListJson = (rawJson: string): array<Domain.crmActivity> =>
+  S.parseJsonStringOrThrow(rawJson, crmActivityListSchema)

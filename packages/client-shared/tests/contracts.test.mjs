@@ -87,3 +87,26 @@ test("notification_sample.json conforms to Sury schema", () => {
   assert.equal(ntf.kind, "bid_accepted");
   assert.equal(ntf.entity_id, "GRZ-2026-0842");
 });
+
+test("chat_message_sample.json conforms to Sury schema", () => {
+  const msg = Schemas.parseChatMessageJson(readFixture("chat_message_sample.json"));
+  assert.equal(msg.sender_name, "Серик Нурланов");
+  assert.equal(msg.message_kind, "text");
+});
+
+test("audit_event_sample.json conforms to Sury schema", () => {
+  const ev = Schemas.parseAuditEventJson(readFixture("audit_event_sample.json"));
+  assert.equal(ev.event_type, "document_signed_eds");
+});
+
+test("crm_lead_sample.json conforms to Sury schema", () => {
+  const lead = Schemas.parseCrmLeadJson(readFixture("crm_lead_sample.json"));
+  assert.equal(lead.company_name, "АО «КазМеталлПром»");
+  assert.equal(lead.stage, "proposal_sent");
+});
+
+test("unified_card_sample.json conforms to Sury schema", () => {
+  const card = Schemas.parseUnifiedCardJson(readFixture("unified_card_sample.json"));
+  assert.equal(card.shipment.code, "GRZ-2026-0842");
+  assert.equal(card.shipper_bin, "040240000122");
+});

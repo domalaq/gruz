@@ -1,0 +1,15 @@
+{
+  "id": "lead-demo-1",
+  "company_name": "АО «КазМеталлПром»",
+  "bin_iin": "040240000122",
+  "segment": "shipper",
+  "industry": "Металлургия",
+  "contact_name": "Ермек Касымов",
+  "phone": "+77012223344",
+  "email": "logistics@kazmetall.kz",
+  "stage": "proposal_sent",
+  "manager_name": "Алия Нурпеисова",
+  "proposal_summary": "40 рейсов/мес Алматы ↔ Новосибирск по модели SAFE",
+  "next_action_at": "2026-12-11T11:00:00Z",
+  "created_at": "2026-12-09T10:00:00Z"
+}

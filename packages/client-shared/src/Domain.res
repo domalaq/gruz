@@ -239,6 +239,71 @@ type platformNotification = {
   created_at: string,
 }
 
+type chatMessage = {
+  id: string,
+  shipment_id: string,
+  sender_name: string,
+  sender_role_label: string,
+  message_kind: string,
+  body: string,
+  attachment_doc_id: option<string>,
+  created_at: string,
+}
+
+type auditEvent = {
+  id: int,
+  shipment_id: string,
+  actor_label: string,
+  event_type: string,
+  summary: string,
+  created_at: string,
+}
+
+type unifiedShipmentCard = {
+  shipment: shipmentSummary,
+  shipper_name: string,
+  shipper_bin: string,
+  carrier_name: string,
+  carrier_bin: string,
+  documents: array<documentRecord>,
+  messages: array<chatMessage>,
+  audit_log: array<auditEvent>,
+  reviews: array<shipmentReview>,
+}
+
+type archiveEntry = {
+  document: documentRecord,
+  shipment_code: option<string>,
+  org_name: string,
+  org_bin: string,
+  route_label: option<string>,
+}
+
+type crmLead = {
+  id: string,
+  company_name: string,
+  bin_iin: option<string>,
+  segment: string,
+  industry: string,
+  contact_name: string,
+  phone: string,
+  email: option<string>,
+  stage: string,
+  manager_name: string,
+  proposal_summary: option<string>,
+  next_action_at: option<string>,
+  created_at: string,
+}
+
+type crmActivity = {
+  id: string,
+  lead_id: string,
+  activity_kind: string,
+  body: string,
+  actor_name: string,
+  created_at: string,
+}
+
 let roleLabelRu = (role: organizationRole): string =>
   switch role {
   | DirectShipper => "Прямой грузовладелец"
