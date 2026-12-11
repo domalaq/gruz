@@ -140,3 +140,34 @@ test("safe_escrow_sample.json conforms to Sury schema", () => {
   assert.equal(esc.status, "reserved");
   assert.equal(Domain.escrowStatusLabelRu(esc.status), "Средства зарезервированы (Эскроу)");
 });
+
+test("ai_parsed_cargo_sample.json conforms to Sury schema", () => {
+  const ai = Schemas.parseAiParsedCargoJson(readFixture("ai_parsed_cargo_sample.json"));
+  assert.equal(ai.origin_city, "Алматы");
+  assert.equal(ai.destination_city, "Новосибирск");
+  assert.equal(ai.corridor, "KZ-RU");
+});
+
+test("ai_price_estimate_sample.json conforms to Sury schema", () => {
+  const est = Schemas.parseAiPriceEstimateJson(readFixture("ai_price_estimate_sample.json"));
+  assert.equal(est.distance_km, 1680);
+  assert.equal(est.recommended_kzt, 770000);
+});
+
+test("warehouse_slot_sample.json conforms to Sury schema", () => {
+  const wh = Schemas.parseWarehouseSlotJson(readFixture("warehouse_slot_sample.json"));
+  assert.equal(wh.city, "Алматы");
+  assert.equal(wh.status, "confirmed");
+});
+
+test("roadside_service_sample.json conforms to Sury schema", () => {
+  const rds = Schemas.parseRoadsideServiceJson(readFixture("roadside_service_sample.json"));
+  assert.equal(rds.corridor, "KZ-CN");
+  assert.equal(Domain.roadsideCategoryLabelRu(rds.category), "Стоянка TIR");
+});
+
+test("corporate_analytics_sample.json conforms to Sury schema", () => {
+  const an = Schemas.parseCorporateAnalyticsJson(readFixture("corporate_analytics_sample.json"));
+  assert.equal(an.total_shipments, 2);
+  assert.equal(an.safe_share_pct, 100);
+});

@@ -454,6 +454,124 @@ let shipmentLogisticsBundleSchema: S.t<Domain.shipmentLogisticsBundle> = S.objec
   },
 )
 
+let aiParsedCargoSchema: S.t<Domain.aiParsedCargo> = S.object((s): Domain.aiParsedCargo => {
+  raw_text: s.field("raw_text", S.string),
+  origin_city: s.field("origin_city", S.string),
+  destination_city: s.field("destination_city", S.string),
+  corridor: s.field("corridor", S.string),
+  cargo_name: s.field("cargo_name", S.string),
+  weight_tons: s.field("weight_tons", S.float),
+  body_type: s.field("body_type", S.string),
+  load_date: s.field("load_date", S.string),
+  estimated_price_kzt: s.field("estimated_price_kzt", S.int),
+  confidence: s.field("confidence", S.float),
+  assistant_notes: s.field("assistant_notes", S.string),
+  price_disclaimer: s.field("price_disclaimer", S.string),
+})
+
+let aiPriceEstimateSchema: S.t<Domain.aiPriceEstimate> = S.object((s): Domain.aiPriceEstimate => {
+  origin_city: s.field("origin_city", S.string),
+  destination_city: s.field("destination_city", S.string),
+  corridor: s.field("corridor", S.string),
+  distance_km: s.field("distance_km", S.int),
+  min_kzt: s.field("min_kzt", S.int),
+  recommended_kzt: s.field("recommended_kzt", S.int),
+  max_kzt: s.field("max_kzt", S.int),
+  seasonality_note: s.field("seasonality_note", S.string),
+  backhaul_discount_applied: s.field("backhaul_discount_applied", S.bool),
+  factors: s.field("factors", S.array(S.string)),
+  disclaimer: s.field("disclaimer", S.string),
+})
+
+let aiDocCheckItemSchema: S.t<Domain.aiDocCheckItem> = S.object((s): Domain.aiDocCheckItem => {
+  check_code: s.field("check_code", S.string),
+  title: s.field("title", S.string),
+  status: s.field("status", S.string),
+  detail: s.field("detail", S.string),
+})
+
+let aiDocCheckReportSchema: S.t<Domain.aiDocCheckReport> = S.object(
+  (s): Domain.aiDocCheckReport => {
+    shipment_code: s.field("shipment_code", S.string),
+    overall_status: s.field("overall_status", S.string),
+    score_pct: s.field("score_pct", S.int),
+    items: s.field("items", S.array(aiDocCheckItemSchema)),
+    human_review_disclaimer: s.field("human_review_disclaimer", S.string),
+  },
+)
+
+let aiAssistantReplySchema: S.t<Domain.aiAssistantReply> = S.object(
+  (s): Domain.aiAssistantReply => {
+    answer: s.field("answer", S.string),
+    suggested_actions: s.field("suggested_actions", S.array(S.string)),
+    corridor_hint: s.field("corridor_hint", S.null(S.string)),
+  },
+)
+
+let warehouseSlotSchema: S.t<Domain.warehouseSlot> = S.object((s): Domain.warehouseSlot => {
+  id: s.field("id", S.string),
+  warehouse_name: s.field("warehouse_name", S.string),
+  city: s.field("city", S.string),
+  dock_gate: s.field("dock_gate", S.string),
+  slot_date: s.field("slot_date", S.string),
+  time_window: s.field("time_window", S.string),
+  shipment_code: s.field("shipment_code", S.null(S.string)),
+  status: s.field("status", S.string),
+})
+
+let warehouseSlotListSchema = S.object(s => s.field("items", S.array(warehouseSlotSchema)))
+
+let roadsideServiceSchema: S.t<Domain.roadsideService> = S.object((s): Domain.roadsideService => {
+  id: s.field("id", S.string),
+  name: s.field("name", S.string),
+  category: s.field("category", S.string),
+  corridor: s.field("corridor", S.string),
+  highway_km: s.field("highway_km", S.string),
+  phone: s.field("phone", S.string),
+  open_24h: s.field("open_24h", S.bool),
+  partner_perk: s.field("partner_perk", S.null(S.string)),
+  lat: s.field("lat", S.float),
+  lng: s.field("lng", S.float),
+  rating_avg: s.field("rating_avg", S.float),
+})
+
+let roadsideServiceListSchema = S.object(s => s.field("items", S.array(roadsideServiceSchema)))
+
+let corridorStatSchema: S.t<Domain.corridorStat> = S.object((s): Domain.corridorStat => {
+  corridor: s.field("corridor", S.string),
+  shipments_count: s.field("shipments_count", S.int),
+  total_kzt: s.field("total_kzt", S.int),
+  avg_kzt: s.field("avg_kzt", S.int),
+})
+
+let carrierRankSchema: S.t<Domain.carrierRank> = S.object((s): Domain.carrierRank => {
+  carrier_name: s.field("carrier_name", S.string),
+  trips_count: s.field("trips_count", S.int),
+  on_time_pct: s.field("on_time_pct", S.int),
+  avg_price_kzt: s.field("avg_price_kzt", S.int),
+})
+
+let monthlySpendSchema: S.t<Domain.monthlySpend> = S.object((s): Domain.monthlySpend => {
+  month: s.field("month", S.string),
+  total_kzt: s.field("total_kzt", S.int),
+  trips_count: s.field("trips_count", S.int),
+})
+
+let corporateAnalyticsSchema: S.t<Domain.corporateAnalytics> = S.object(
+  (s): Domain.corporateAnalytics => {
+    total_shipments: s.field("total_shipments", S.int),
+    active_shipments: s.field("active_shipments", S.int),
+    delivered_shipments: s.field("delivered_shipments", S.int),
+    total_spend_kzt: s.field("total_spend_kzt", S.int),
+    avg_price_kzt: s.field("avg_price_kzt", S.int),
+    safe_share_pct: s.field("safe_share_pct", S.int),
+    on_time_rate_pct: s.field("on_time_rate_pct", S.int),
+    corridor_breakdown: s.field("corridor_breakdown", S.array(corridorStatSchema)),
+    carrier_ranking: s.field("carrier_ranking", S.array(carrierRankSchema)),
+    monthly_spend: s.field("monthly_spend", S.array(monthlySpendSchema)),
+  },
+)
+
 let parseAuthSessionJson = (rawJson: string): Domain.authSession =>
   S.parseJsonStringOrThrow(rawJson, authSessionSchema)
 
@@ -576,3 +694,30 @@ let parseSafeEscrowJson = (rawJson: string): Domain.safeEscrow =>
 
 let parseShipmentLogisticsBundleJson = (rawJson: string): Domain.shipmentLogisticsBundle =>
   S.parseJsonStringOrThrow(rawJson, shipmentLogisticsBundleSchema)
+
+let parseAiParsedCargoJson = (rawJson: string): Domain.aiParsedCargo =>
+  S.parseJsonStringOrThrow(rawJson, aiParsedCargoSchema)
+
+let parseAiPriceEstimateJson = (rawJson: string): Domain.aiPriceEstimate =>
+  S.parseJsonStringOrThrow(rawJson, aiPriceEstimateSchema)
+
+let parseAiDocCheckReportJson = (rawJson: string): Domain.aiDocCheckReport =>
+  S.parseJsonStringOrThrow(rawJson, aiDocCheckReportSchema)
+
+let parseAiAssistantReplyJson = (rawJson: string): Domain.aiAssistantReply =>
+  S.parseJsonStringOrThrow(rawJson, aiAssistantReplySchema)
+
+let parseWarehouseSlotJson = (rawJson: string): Domain.warehouseSlot =>
+  S.parseJsonStringOrThrow(rawJson, warehouseSlotSchema)
+
+let parseWarehouseSlotListJson = (rawJson: string): array<Domain.warehouseSlot> =>
+  S.parseJsonStringOrThrow(rawJson, warehouseSlotListSchema)
+
+let parseRoadsideServiceJson = (rawJson: string): Domain.roadsideService =>
+  S.parseJsonStringOrThrow(rawJson, roadsideServiceSchema)
+
+let parseRoadsideServiceListJson = (rawJson: string): array<Domain.roadsideService> =>
+  S.parseJsonStringOrThrow(rawJson, roadsideServiceListSchema)
+
+let parseCorporateAnalyticsJson = (rawJson: string): Domain.corporateAnalytics =>
+  S.parseJsonStringOrThrow(rawJson, corporateAnalyticsSchema)

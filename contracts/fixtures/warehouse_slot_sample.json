@@ -1,0 +1,10 @@
+{
+  "id": "whs-demo-1",
+  "warehouse_name": "СВХ «Алматы-Логистик Парк»",
+  "city": "Алматы",
+  "dock_gate": "Рампа №4 (Еврофура)",
+  "slot_date": "2026-12-12",
+  "time_window": "10:00–12:00",
+  "shipment_code": "GRZ-2026-0842",
+  "status": "confirmed"
+}

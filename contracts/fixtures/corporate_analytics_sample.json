@@ -1,0 +1,19 @@
+{
+  "total_shipments": 2,
+  "active_shipments": 1,
+  "delivered_shipments": 1,
+  "total_spend_kzt": 1380000,
+  "avg_price_kzt": 690000,
+  "safe_share_pct": 100,
+  "on_time_rate_pct": 96,
+  "corridor_breakdown": [
+    {"corridor": "KZ-CN", "shipments_count": 1, "total_kzt": 880000, "avg_kzt": 880000},
+    {"corridor": "KZ", "shipments_count": 1, "total_kzt": 500000, "avg_kzt": 500000}
+  ],
+  "carrier_ranking": [
+    {"carrier_name": "ТОО «АлматыТрансЛогистик»", "trips_count": 2, "on_time_pct": 96, "avg_price_kzt": 690000}
+  ],
+  "monthly_spend": [
+    {"month": "2026-12", "total_kzt": 1380000, "trips_count": 2}
+  ]
+}

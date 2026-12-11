@@ -15,6 +15,7 @@ import gruz/auth/security
 import gruz/db/pg_repo.{type NewBidInput, type NewCargoInput, type NewTruckInput}
 import gruz/db/stage2_pg_repo.{type NewCrmLeadInput}
 import gruz/db/stage3_pg_repo
+import gruz/db/stage4_pg_repo
 import gruz/domain/bidding.{
   type CargoBid, type ShipmentReview, CargoBid, ShipmentReview,
 }
@@ -44,6 +45,10 @@ import gruz/domain/stage3.{
   type InsurancePolicy, type IntlPermit, type SafeEscrow,
   type ShipmentLogisticsBundle, BorderBooking, BrokerRequest, CustomsBroker,
   GpsPing, InsurancePolicy, IntlPermit, SafeEscrow, ShipmentLogisticsBundle,
+}
+import gruz/domain/stage4.{
+  type CorporateAnalytics, type RoadsideService, type WarehouseSlot, CarrierRank,
+  CorporateAnalytics, CorridorStat, MonthlySpend, RoadsideService, WarehouseSlot,
 }
 import gruz/domain/verification.{type VerificationStatus}
 import pog
@@ -111,6 +116,8 @@ pub type StoreState {
     gps_pings: List(GpsPing),
     safe_escrows: Dict(String, SafeEscrow),
     gps_share_tokens: Dict(String, String),
+    warehouse_slots: List(WarehouseSlot),
+    roadside_services: List(RoadsideService),
   )
 }
 
@@ -358,6 +365,41 @@ pub type Message {
     prepayment_kzt: Int,
     dispute_reason: Option(String),
     reply: Subject(Result(SafeEscrow, String)),
+  )
+  ListWarehouseSlots(reply: Subject(List(WarehouseSlot)))
+  CreateWarehouseSlot(
+    org_id: String,
+    warehouse_name: String,
+    city: String,
+    dock_gate: String,
+    slot_date: String,
+    time_window: String,
+    shipment_code: Option(String),
+    reply: Subject(Result(WarehouseSlot, String)),
+  )
+  ListRoadsideServices(
+    category: String,
+    corridor: String,
+    reply: Subject(List(RoadsideService)),
+  )
+  CreateRoadsideService(
+    name: String,
+    category: String,
+    corridor: String,
+    highway_km: String,
+    phone: String,
+    partner_perk: Option(String),
+    lat: Float,
+    lng: Float,
+    reply: Subject(Result(RoadsideService, String)),
+  )
+  GetCorporateAnalytics(org_id: String, reply: Subject(CorporateAnalytics))
+  LogAiAction(
+    org_id: String,
+    user_id: String,
+    action_kind: String,
+    prompt_text: String,
+    result_json: String,
   )
 }
 
@@ -895,6 +937,91 @@ pub fn transition_safe_escrow(
       reply:,
     )
   })
+}
+
+pub fn list_warehouse_slots(store: Store) -> List(WarehouseSlot) {
+  process.call(store, 5000, fn(reply) { ListWarehouseSlots(reply:) })
+}
+
+pub fn create_warehouse_slot(
+  store: Store,
+  org_id: String,
+  warehouse_name: String,
+  city: String,
+  dock_gate: String,
+  slot_date: String,
+  time_window: String,
+  shipment_code: Option(String),
+) -> Result(WarehouseSlot, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateWarehouseSlot(
+      org_id:,
+      warehouse_name:,
+      city:,
+      dock_gate:,
+      slot_date:,
+      time_window:,
+      shipment_code:,
+      reply:,
+    )
+  })
+}
+
+pub fn list_roadside_services(
+  store: Store,
+  category: String,
+  corridor: String,
+) -> List(RoadsideService) {
+  process.call(store, 5000, fn(reply) {
+    ListRoadsideServices(category:, corridor:, reply:)
+  })
+}
+
+pub fn create_roadside_service(
+  store: Store,
+  name: String,
+  category: String,
+  corridor: String,
+  highway_km: String,
+  phone: String,
+  partner_perk: Option(String),
+  lat: Float,
+  lng: Float,
+) -> Result(RoadsideService, String) {
+  process.call(store, 5000, fn(reply) {
+    CreateRoadsideService(
+      name:,
+      category:,
+      corridor:,
+      highway_km:,
+      phone:,
+      partner_perk:,
+      lat:,
+      lng:,
+      reply:,
+    )
+  })
+}
+
+pub fn get_corporate_analytics(
+  store: Store,
+  org_id: String,
+) -> CorporateAnalytics {
+  process.call(store, 5000, fn(reply) { GetCorporateAnalytics(org_id:, reply:) })
+}
+
+pub fn log_ai_action(
+  store: Store,
+  org_id: String,
+  user_id: String,
+  action_kind: String,
+  prompt_text: String,
+  result_json: String,
+) -> Nil {
+  process.send(
+    store,
+    LogAiAction(org_id:, user_id:, action_kind:, prompt_text:, result_json:),
+  )
 }
 
 fn handle_message(
@@ -3206,6 +3333,260 @@ fn handle_message(
             }
           }
       }
+
+    ListWarehouseSlots(reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(reply, stage4_pg_repo.list_warehouse_slots(conn))
+          actor.continue(state)
+        }
+        None -> {
+          process.send(reply, state.warehouse_slots)
+          actor.continue(state)
+        }
+      }
+
+    CreateWarehouseSlot(
+      org_id,
+      warehouse_name,
+      city,
+      dock_gate,
+      slot_date,
+      time_window,
+      shipment_code,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage4_pg_repo.create_warehouse_slot(
+              conn,
+              org_id,
+              warehouse_name,
+              city,
+              dock_gate,
+              slot_date,
+              time_window,
+              shipment_code,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let slot =
+            WarehouseSlot(
+              id: security.random_id("whs"),
+              warehouse_name:,
+              city:,
+              dock_gate:,
+              slot_date:,
+              time_window:,
+              shipment_code:,
+              status: "confirmed",
+            )
+          let next =
+            StoreState(..state, warehouse_slots: [slot, ..state.warehouse_slots])
+          process.send(reply, Ok(slot))
+          actor.continue(next)
+        }
+      }
+
+    ListRoadsideServices(category, corridor, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage4_pg_repo.list_roadside_services(conn, category, corridor),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let cat = string.lowercase(string.trim(category))
+          let cor = string.uppercase(string.trim(corridor))
+          let items =
+            list.filter(state.roadside_services, fn(s) {
+              let ok_cat = cat == "" || cat == "all" || s.category == cat
+              let ok_cor = cor == "" || cor == "ALL" || s.corridor == cor
+              ok_cat && ok_cor
+            })
+          process.send(reply, items)
+          actor.continue(state)
+        }
+      }
+
+    CreateRoadsideService(
+      name,
+      category,
+      corridor,
+      highway_km,
+      phone,
+      partner_perk,
+      lat,
+      lng,
+      reply,
+    ) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage4_pg_repo.create_roadside_service(
+              conn,
+              name,
+              category,
+              corridor,
+              highway_km,
+              phone,
+              partner_perk,
+              lat,
+              lng,
+            ),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let srv =
+            RoadsideService(
+              id: security.random_id("rds"),
+              name:,
+              category:,
+              corridor:,
+              highway_km:,
+              phone:,
+              open_24h: True,
+              partner_perk:,
+              lat:,
+              lng:,
+              rating_avg: 4.8,
+            )
+          let next =
+            StoreState(..state, roadside_services: [
+              srv,
+              ..state.roadside_services
+            ])
+          process.send(reply, Ok(srv))
+          actor.continue(next)
+        }
+      }
+
+    GetCorporateAnalytics(org_id, reply) ->
+      case state.pg {
+        Some(conn) -> {
+          process.send(
+            reply,
+            stage4_pg_repo.get_corporate_analytics(conn, org_id),
+          )
+          actor.continue(state)
+        }
+        None -> {
+          let mine =
+            list.filter(state.shipments, fn(m) {
+              m.shipper_org_id == org_id || m.carrier_org_id == org_id
+            })
+          let total = list.length(mine)
+          let delivered =
+            list.count(mine, fn(m) {
+              m.summary.stage == shipment.Delivered
+              || m.summary.stage == shipment.DocsClosed
+              || m.summary.stage == shipment.Paid
+            })
+          let active = total - delivered
+          let total_spend =
+            list.fold(mine, 0, fn(acc, m) { acc + m.summary.agreed_price_kzt })
+          let avg_price = case total {
+            0 -> 0
+            n -> total_spend / n
+          }
+          let safe_count =
+            list.count(mine, fn(m) {
+              m.summary.payment_model == settlement.Safe
+            })
+          let safe_pct = case total {
+            0 -> 100
+            n -> safe_count * 100 / n
+          }
+          let cn_list = list.filter(mine, fn(m) { m.corridor == "KZ-CN" })
+          let kz_list = list.filter(mine, fn(m) { m.corridor == "KZ" })
+          let cn_tot =
+            list.fold(cn_list, 0, fn(a, m) { a + m.summary.agreed_price_kzt })
+          let kz_tot =
+            list.fold(kz_list, 0, fn(a, m) { a + m.summary.agreed_price_kzt })
+          let cor_stats = [
+            CorridorStat(
+              corridor: "KZ-CN",
+              shipments_count: list.length(cn_list),
+              total_kzt: cn_tot,
+              avg_kzt: case list.length(cn_list) {
+                0 -> 0
+                n -> cn_tot / n
+              },
+            ),
+            CorridorStat(
+              corridor: "KZ",
+              shipments_count: list.length(kz_list),
+              total_kzt: kz_tot,
+              avg_kzt: case list.length(kz_list) {
+                0 -> 0
+                n -> kz_tot / n
+              },
+            ),
+          ]
+          let analytics =
+            CorporateAnalytics(
+              total_shipments: total,
+              active_shipments: active,
+              delivered_shipments: delivered,
+              total_spend_kzt: total_spend,
+              avg_price_kzt: avg_price,
+              safe_share_pct: safe_pct,
+              on_time_rate_pct: 96,
+              corridor_breakdown: cor_stats,
+              carrier_ranking: [
+                CarrierRank(
+                  carrier_name: "ТОО «АлматыТрансЛогистик»",
+                  trips_count: total,
+                  on_time_pct: 96,
+                  avg_price_kzt: avg_price,
+                ),
+              ],
+              monthly_spend: [
+                MonthlySpend(
+                  month: "2026-12",
+                  total_kzt: total_spend,
+                  trips_count: total,
+                ),
+                MonthlySpend(
+                  month: "2026-11",
+                  total_kzt: 2_140_000,
+                  trips_count: 3,
+                ),
+                MonthlySpend(
+                  month: "2026-10",
+                  total_kzt: 1_890_000,
+                  trips_count: 3,
+                ),
+              ],
+            )
+          process.send(reply, analytics)
+          actor.continue(state)
+        }
+      }
+
+    LogAiAction(org_id, user_id, action_kind, prompt_text, result_json) -> {
+      case state.pg {
+        Some(conn) ->
+          stage4_pg_repo.log_ai_action(
+            conn,
+            org_id,
+            user_id,
+            action_kind,
+            prompt_text,
+            result_json,
+          )
+        None -> Nil
+      }
+      actor.continue(state)
+    }
   }
 }
 
@@ -3735,5 +4116,94 @@ fn seeded_state(pg: Option(pog.Connection)) -> StoreState {
     gps_share_tokens: dict.from_list([
       #("019b04e8-7c10-7000-8000-000000000842", "trk-demo-0842"),
     ]),
+    warehouse_slots: [
+      WarehouseSlot(
+        id: "whs-demo-1",
+        warehouse_name: "СВХ «Алматы-Логистик Парк»",
+        city: "Алматы",
+        dock_gate: "Рампа №4 (Еврофура)",
+        slot_date: "2026-12-12",
+        time_window: "10:00–12:00",
+        shipment_code: Some("GRZ-2026-0842"),
+        status: "confirmed",
+      ),
+      WarehouseSlot(
+        id: "whs-demo-2",
+        warehouse_name: "Терминал «Хоргос — Восточные Ворота»",
+        city: "Хоргос",
+        dock_gate: "Док №2 (Кросс-докинг КНР)",
+        slot_date: "2026-12-13",
+        time_window: "14:00–16:00",
+        shipment_code: Some("GRZ-2026-0842"),
+        status: "confirmed",
+      ),
+    ],
+    roadside_services: [
+      RoadsideService(
+        id: "rds-demo-1",
+        name: "TIR-Стоянка и отель «Хоргос Трак Парк»",
+        category: "parking",
+        corridor: "KZ-CN",
+        highway_km: "Трасса Алматы — Хоргос, 298 км (у ПП «Нур Жолы»)",
+        phone: "+77273901122",
+        open_24h: True,
+        partner_perk: Some("Скидка 15% и бесплатный душ для водителей ГРУЗ.КОМ"),
+        lat: 44.139,
+        lng: 80.351,
+        rating_avg: 4.88,
+      ),
+      RoadsideService(
+        id: "rds-demo-2",
+        name: "Грузовое СТО «ТракСервис Алматы» (Volvo / MAN / DAF)",
+        category: "sto",
+        corridor: "KZ-RU",
+        highway_km: "БАКАД / Кульджинский тракт, 14 км",
+        phone: "+77019884411",
+        open_24h: True,
+        partner_perk: Some("Приоритетная компьютерная диагностика без очереди"),
+        lat: 43.3418,
+        lng: 77.0412,
+        rating_avg: 4.91,
+      ),
+      RoadsideService(
+        id: "rds-demo-3",
+        name: "АЗС «Qazaq Oil Truck Hub» + столовая и душ",
+        category: "fuel",
+        corridor: "KZ",
+        highway_km: "Трасса М-36 Алматы — Караганда — Астана, 512 км (Балхаш)",
+        phone: "+77103641200",
+        open_24h: True,
+        partner_perk: Some("Корпоративная топливная карта -4 ₸/л дизеля"),
+        lat: 46.842,
+        lng: 74.985,
+        rating_avg: 4.76,
+      ),
+      RoadsideService(
+        id: "rds-demo-4",
+        name: "Шиномонтаж и эвакуация 24/7 «СтепьАссист»",
+        category: "evacuation",
+        corridor: "KZ-RU",
+        highway_km: "Трасса Астана — Костанай — граница РФ (ПП «Кайрак»)",
+        phone: "+77052109900",
+        open_24h: True,
+        partner_perk: Some("Выезд эвакуатора за 40 мин, оплата по безналу"),
+        lat: 53.214,
+        lng: 64.21,
+        rating_avg: 4.84,
+      ),
+      RoadsideService(
+        id: "rds-demo-5",
+        name: "Кемпинг, мойка фур и кафе «Жибек Жолы»",
+        category: "hotel_shower",
+        corridor: "KZ-UZ",
+        highway_km: "Трасса Шымкент — Ташкент, 98 км (у ПП «Жибек Жолы»)",
+        phone: "+77252778899",
+        open_24h: True,
+        partner_perk: Some("Бесплатная стоянка на 6 часов при заказе обеда"),
+        lat: 41.481,
+        lng: 69.342,
+        rating_avg: 4.82,
+      ),
+    ],
   )
 }

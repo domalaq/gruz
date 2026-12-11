@@ -432,6 +432,127 @@ let escrowStatusLabelRu = (st: string): string =>
   | other => other
   }
 
+type aiParsedCargo = {
+  raw_text: string,
+  origin_city: string,
+  destination_city: string,
+  corridor: string,
+  cargo_name: string,
+  weight_tons: float,
+  body_type: string,
+  load_date: string,
+  estimated_price_kzt: int,
+  confidence: float,
+  assistant_notes: string,
+  price_disclaimer: string,
+}
+
+type aiPriceEstimate = {
+  origin_city: string,
+  destination_city: string,
+  corridor: string,
+  distance_km: int,
+  min_kzt: int,
+  recommended_kzt: int,
+  max_kzt: int,
+  seasonality_note: string,
+  backhaul_discount_applied: bool,
+  factors: array<string>,
+  disclaimer: string,
+}
+
+type aiDocCheckItem = {
+  check_code: string,
+  title: string,
+  status: string,
+  detail: string,
+}
+
+type aiDocCheckReport = {
+  shipment_code: string,
+  overall_status: string,
+  score_pct: int,
+  items: array<aiDocCheckItem>,
+  human_review_disclaimer: string,
+}
+
+type aiAssistantReply = {
+  answer: string,
+  suggested_actions: array<string>,
+  corridor_hint: option<string>,
+}
+
+type warehouseSlot = {
+  id: string,
+  warehouse_name: string,
+  city: string,
+  dock_gate: string,
+  slot_date: string,
+  time_window: string,
+  shipment_code: option<string>,
+  status: string,
+}
+
+type roadsideService = {
+  id: string,
+  name: string,
+  category: string,
+  corridor: string,
+  highway_km: string,
+  phone: string,
+  open_24h: bool,
+  partner_perk: option<string>,
+  lat: float,
+  lng: float,
+  rating_avg: float,
+}
+
+type corridorStat = {
+  corridor: string,
+  shipments_count: int,
+  total_kzt: int,
+  avg_kzt: int,
+}
+
+type carrierRank = {
+  carrier_name: string,
+  trips_count: int,
+  on_time_pct: int,
+  avg_price_kzt: int,
+}
+
+type monthlySpend = {
+  month: string,
+  total_kzt: int,
+  trips_count: int,
+}
+
+type corporateAnalytics = {
+  total_shipments: int,
+  active_shipments: int,
+  delivered_shipments: int,
+  total_spend_kzt: int,
+  avg_price_kzt: int,
+  safe_share_pct: int,
+  on_time_rate_pct: int,
+  corridor_breakdown: array<corridorStat>,
+  carrier_ranking: array<carrierRank>,
+  monthly_spend: array<monthlySpend>,
+}
+
+let roadsideCategoryLabelRu = (cat: string): string =>
+  switch cat {
+  | "parking" => "Стоянка TIR"
+  | "fuel" => "АЗС"
+  | "sto" => "Грузовое СТО"
+  | "tire" => "Шиномонтаж"
+  | "hotel_shower" => "Гостиница / Душ"
+  | "cafe" => "Кафе"
+  | "wash" => "Мойка фур"
+  | "evacuation" => "Эвакуация 24/7"
+  | other => other
+  }
+
 let roleLabelRu = (role: organizationRole): string =>
   switch role {
   | DirectShipper => "Прямой грузовладелец"

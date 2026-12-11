@@ -4,6 +4,7 @@ import gleam/json
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit
+import gruz/adapters/ai_dispatcher
 import gruz/adapters/ps_s3
 import gruz/auth/security
 import gruz/config
@@ -21,6 +22,7 @@ import gruz/domain/settlement
 import gruz/domain/shipment
 import gruz/domain/stage2
 import gruz/domain/stage3
+import gruz/domain/stage4
 import gruz/domain/verification
 import gruz/jobs/expiry_worker
 import gruz/web/seo
@@ -477,6 +479,118 @@ pub fn all_golden_fixtures_contract_roundtrip_test() {
     |> json.to_string
     |> json.parse(stage3.safe_escrow_decoder())
   assert reparsed_esc == esc
+
+  let assert Ok(raw_ai) =
+    simplifile.read("../contracts/fixtures/ai_parsed_cargo_sample.json")
+  let assert Ok(ai_c) = json.parse(raw_ai, stage4.ai_parsed_cargo_decoder())
+  let assert Ok(reparsed_ai) =
+    ai_c
+    |> stage4.ai_parsed_cargo_to_json
+    |> json.to_string
+    |> json.parse(stage4.ai_parsed_cargo_decoder())
+  assert reparsed_ai == ai_c
+
+  let assert Ok(raw_est) =
+    simplifile.read("../contracts/fixtures/ai_price_estimate_sample.json")
+  let assert Ok(est) = json.parse(raw_est, stage4.ai_price_estimate_decoder())
+  let assert Ok(reparsed_est) =
+    est
+    |> stage4.ai_price_estimate_to_json
+    |> json.to_string
+    |> json.parse(stage4.ai_price_estimate_decoder())
+  assert reparsed_est == est
+
+  let assert Ok(raw_wh) =
+    simplifile.read("../contracts/fixtures/warehouse_slot_sample.json")
+  let assert Ok(wh) = json.parse(raw_wh, stage4.warehouse_slot_decoder())
+  let assert Ok(reparsed_wh) =
+    wh
+    |> stage4.warehouse_slot_to_json
+    |> json.to_string
+    |> json.parse(stage4.warehouse_slot_decoder())
+  assert reparsed_wh == wh
+
+  let assert Ok(raw_rds) =
+    simplifile.read("../contracts/fixtures/roadside_service_sample.json")
+  let assert Ok(rds) = json.parse(raw_rds, stage4.roadside_service_decoder())
+  let assert Ok(reparsed_rds) =
+    rds
+    |> stage4.roadside_service_to_json
+    |> json.to_string
+    |> json.parse(stage4.roadside_service_decoder())
+  assert reparsed_rds == rds
+
+  let assert Ok(raw_an) =
+    simplifile.read("../contracts/fixtures/corporate_analytics_sample.json")
+  let assert Ok(an) = json.parse(raw_an, stage4.corporate_analytics_decoder())
+  let assert Ok(reparsed_an) =
+    an
+    |> stage4.corporate_analytics_to_json
+    |> json.to_string
+    |> json.parse(stage4.corporate_analytics_decoder())
+  assert reparsed_an == an
+}
+
+pub fn stage4_ai_warehouses_roadside_analytics_test() {
+  let assert Ok(app_store) = store.start(None)
+
+  // AI Natural-Language / Voice Cargo Parser (exact Spec Section 5.1 example)
+  let parsed =
+    ai_dispatcher.parse_natural_order(
+      "Алматы — Новосибирск, 20 тонн, тент, строительные материалы, загрузка 10 декабря",
+    )
+  assert parsed.origin_city == "Алматы"
+  assert parsed.destination_city == "Новосибирск"
+  assert parsed.corridor == "KZ-RU"
+  assert parsed.weight_tons == 20.0
+  assert parsed.body_type == "tent"
+  assert parsed.load_date == "2026-12-10"
+  assert string.contains(parsed.price_disclaimer, "Ориентировочная")
+
+  // AI Indicative Price Estimator with backhaul discount
+  let direct =
+    ai_dispatcher.estimate_price("Алматы", "Новосибирск", "tent", 20.0, False)
+  let backhaul =
+    ai_dispatcher.estimate_price("Алматы", "Новосибирск", "tent", 20.0, True)
+  assert backhaul.recommended_kzt < direct.recommended_kzt
+  assert backhaul.backhaul_discount_applied == True
+
+  // AI Document Cross-Check on GRZ-2026-0842
+  let assert Ok(card) = store.get_unified_card(app_store, "GRZ-2026-0842")
+  let report = ai_dispatcher.check_shipment_documents(card, "KZ-CN", 1, False)
+  assert report.shipment_code == "GRZ-2026-0842"
+  assert report.score_pct >= 40
+  assert string.contains(
+    report.human_review_disclaimer,
+    "ответственными сотрудниками",
+  )
+
+  // AI Assistant Q&A
+  let reply = ai_dispatcher.answer_question("Как пройти Хоргос и CarGoRuqsat?")
+  assert reply.corridor_hint == Some("KZ-CN")
+
+  // Electronic Warehouse Slot Booking
+  let assert Ok(slot) =
+    store.create_warehouse_slot(
+      app_store,
+      "org-demo-carrier",
+      "СВХ «Астана-Логистик»",
+      "Астана",
+      "Рампа №1",
+      "2026-12-16",
+      "08:00–10:00",
+      Some("GRZ-2026-0842"),
+    )
+  assert slot.status == "confirmed"
+
+  // Roadside Services Catalog
+  let cn_services = store.list_roadside_services(app_store, "ALL", "KZ-CN")
+  assert cn_services != []
+
+  // Corporate Analytics Cabinet
+  let analytics = store.get_corporate_analytics(app_store, "org-demo-carrier")
+  assert analytics.total_shipments >= 2
+  assert analytics.total_spend_kzt >= 1_380_000
 }
 
 pub fn stage3_border_brokers_insurance_gps_safe_test() {
@@ -1097,7 +1211,29 @@ pub fn live_postgresql_18_postgis_integration_test() {
       assert pg_bundle.insurance_policies != []
       assert pg_bundle.broker_requests != []
 
+      // Test live PostgreSQL 18 + PostGIS 3.7 Stage 4: Warehouse Slot, Roadside Services, Corporate Analytics
+      let assert Ok(pg_slot) =
+        store.create_warehouse_slot(
+          app_store,
+          org.id,
+          "СВХ «PG18 Тест»",
+          "Алматы",
+          "Рампа №3",
+          "2026-12-18",
+          "10:00–12:00",
+          Some(pg_ship.code),
+        )
+      assert pg_slot.status == "confirmed"
+      let pg_roadside = store.list_roadside_services(app_store, "ALL", "KZ-CN")
+      assert pg_roadside != []
+      let pg_analytics = store.get_corporate_analytics(app_store, org.id)
+      assert pg_analytics.total_shipments >= 1
+
       // Clean up test records so gruz_dev stays tidy
+      let _ =
+        pog.query("DELETE FROM warehouse_slots WHERE id = $1::uuid")
+        |> pog.parameter(pog.text(pg_slot.id))
+        |> pog.execute(conn)
       let _ =
         pog.query("DELETE FROM safe_transactions WHERE shipment_id = $1::uuid")
         |> pog.parameter(pog.text(pg_ship.id))

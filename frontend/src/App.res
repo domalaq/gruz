@@ -7,7 +7,20 @@
 @val external encodeURIComponent: string => string = "encodeURIComponent"
 
 type authMode = OtpLogin | PasswordLogin | Register
-type appTab = Profile | Vehicles | Drivers | Calendar | Cargos | Trucks | Shipments | Customs | Archive | Crm
+type appTab =
+  | Profile
+  | Vehicles
+  | Drivers
+  | Calendar
+  | Cargos
+  | Trucks
+  | Shipments
+  | Customs
+  | Archive
+  | Crm
+  | AiDispatcher
+  | Ecosystem
+  | Analytics
 
 let apiRequest = async (
   ~method="GET",
@@ -161,6 +174,31 @@ let make = () => {
   let (prmNumber, setPrmNumber) = React.useState(() => "DOZ-KZ-CN-2026-99142")
   let (prmExpires, setPrmExpires) = React.useState(() => "2027-06-30")
 
+  // Stage 4: AI Dispatcher, Warehouse Slots, Roadside Services, Corporate Analytics
+  let (aiInputText, setAiInputText) = React.useState(() =>
+    "Алматы — Новосибирск, 20 тонн, тент, строительные материалы, загрузка 10 декабря"
+  )
+  let (aiParsed, setAiParsed) = React.useState((): option<Domain.aiParsedCargo> => None)
+  let (aiEstOrig, setAiEstOrig) = React.useState(() => "Алматы")
+  let (aiEstDest, setAiEstDest) = React.useState(() => "Новосибирск")
+  let (aiEstBody, setAiEstBody) = React.useState(() => "tent")
+  let (aiEstWeight, setAiEstWeight) = React.useState(() => "20")
+  let (aiEstBackhaul, setAiEstBackhaul) = React.useState(() => false)
+  let (aiEstimate, setAiEstimate) = React.useState((): option<Domain.aiPriceEstimate> => None)
+  let (aiDocReport, setAiDocReport) = React.useState((): option<Domain.aiDocCheckReport> => None)
+  let (aiQuestion, setAiQuestion) = React.useState(() => "Как пройти границу Хоргос через CarGoRuqsat?")
+  let (aiReply, setAiReply) = React.useState((): option<Domain.aiAssistantReply> => None)
+  let (warehouseSlots, setWarehouseSlots) = React.useState((): array<Domain.warehouseSlot> => [])
+  let (whName, setWhName) = React.useState(() => "СВХ «Алматы-Логистик Парк»")
+  let (whCity, setWhCity) = React.useState(() => "Алматы")
+  let (whGate, setWhGate) = React.useState(() => "Рампа №7 (Еврофура)")
+  let (whDate, setWhDate) = React.useState(() => "2026-12-15")
+  let (whWindow, setWhWindow) = React.useState(() => "14:00–16:00")
+  let (roadsideList, setRoadsideList) = React.useState((): array<Domain.roadsideService> => [])
+  let (rdsCat, setRdsCat) = React.useState(() => "ALL")
+  let (rdsCorridor, setRdsCorridor) = React.useState(() => "ALL")
+  let (analytics, setAnalytics) = React.useState((): option<Domain.corporateAnalytics> => None)
+
   let refreshWorkspace = async (token: string) => {
     switch await apiRequest(~path="/api/v1/fleet/vehicles", ~token=Some(token)) {
     | Ok(raw) => setVehicles(_ => Schemas.parseVehicleListJson(raw))
@@ -214,6 +252,23 @@ let make = () => {
     }
     switch await apiRequest(~path="/api/v1/permits", ~token=Some(token)) {
     | Ok(raw) => setPermits(_ => Schemas.parseIntlPermitListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/warehouses/slots", ~token=Some(token)) {
+    | Ok(raw) => setWarehouseSlots(_ => Schemas.parseWarehouseSlotListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(
+      ~path="/api/v1/roadside-services?category=" ++
+      encodeURIComponent(rdsCat) ++
+      "&corridor=" ++
+      encodeURIComponent(rdsCorridor),
+    ) {
+    | Ok(raw) => setRoadsideList(_ => Schemas.parseRoadsideServiceListJson(raw))
+    | Error(_) => ()
+    }
+    switch await apiRequest(~path="/api/v1/analytics/corporate", ~token=Some(token)) {
+    | Ok(raw) => setAnalytics(_ => Some(Schemas.parseCorporateAnalyticsJson(raw)))
     | Error(_) => ()
     }
   }
@@ -537,6 +592,140 @@ let make = () => {
     | Ok(_) =>
       setInfoMsg(_ => Some("Разрешение / дозвол зарегистрировано и поставлено на автоконтроль сроков."))
       await refreshWorkspace(s.token)
+    }
+  }
+
+  let onAiParseOrder = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/ai/parse-order",
+      ~token=Some(s.token),
+      ~body=Some({"text": aiInputText}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      setAiParsed(_ => Some(Schemas.parseAiParsedCargoJson(raw)))
+      setInfoMsg(_ => Some("AI-диспетчер распознал заявку! Проверьте параметры и опубликуйте груз в 1 клик."))
+    }
+  }
+
+  let onPublishAiCargo = async (parsed: Domain.aiParsedCargo, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/cargos",
+      ~token=Some(s.token),
+      ~body=Some({
+        "origin_city": parsed.origin_city,
+        "destination_city": parsed.destination_city,
+        "corridor": parsed.corridor,
+        "load_date": parsed.load_date,
+        "cargo_name": parsed.cargo_name,
+        "weight_tons": parsed.weight_tons,
+        "body_type": parsed.body_type,
+        "price_kzt": parsed.estimated_price_kzt,
+        "payment_model": "SAFE",
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Груз из AI-черновика опубликован на бирже и отправлен на автоподбор!"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onAiPriceEstimate = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let w = Float.fromString(aiEstWeight)->Option.getOr(20.0)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/ai/price-estimate",
+      ~token=Some(s.token),
+      ~body=Some({
+        "origin_city": aiEstOrig,
+        "destination_city": aiEstDest,
+        "body_type": aiEstBody,
+        "weight_tons": w,
+        "is_backhaul": aiEstBackhaul,
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) => setAiEstimate(_ => Some(Schemas.parseAiPriceEstimateJson(raw)))
+    }
+  }
+
+  let onAiDocCheck = async (code: string, s: Domain.authSession) => {
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/ai/documents/check",
+      ~token=Some(s.token),
+      ~body=Some({"shipment_code": code}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) =>
+      setAiDocReport(_ => Some(Schemas.parseAiDocCheckReportJson(raw)))
+      setInfoMsg(_ => Some("AI-проверка комплектности документов по рейсу " ++ code ++ " завершена."))
+    }
+  }
+
+  let onAskAiAssistant = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/ai/assistant",
+      ~token=Some(s.token),
+      ~body=Some({"question": aiQuestion}),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(raw) => setAiReply(_ => Some(Schemas.parseAiAssistantReplyJson(raw)))
+    }
+  }
+
+  let onBookWarehouseSlot = async (e: JsxEvent.Form.t, s: Domain.authSession) => {
+    JsxEvent.Form.preventDefault(e)
+    setErrorMsg(_ => None)
+    let res = await apiRequest(
+      ~method="POST",
+      ~path="/api/v1/warehouses/slots",
+      ~token=Some(s.token),
+      ~body=Some({
+        "warehouse_name": whName,
+        "city": whCity,
+        "dock_gate": whGate,
+        "slot_date": whDate,
+        "time_window": whWindow,
+        "shipment_code": "GRZ-2026-0842",
+      }),
+    )
+    switch res {
+    | Error(msg) => setErrorMsg(_ => Some(msg))
+    | Ok(_) =>
+      setInfoMsg(_ => Some("Слот загрузки/выгрузки на складе забронирован и подтверждён!"))
+      await refreshWorkspace(s.token)
+    }
+  }
+
+  let onFilterRoadside = async (cat: string, cor: string) => {
+    setRdsCat(_ => cat)
+    setRdsCorridor(_ => cor)
+    switch await apiRequest(
+      ~path="/api/v1/roadside-services?category=" ++
+      encodeURIComponent(cat) ++
+      "&corridor=" ++
+      encodeURIComponent(cor),
+    ) {
+    | Ok(raw) => setRoadsideList(_ => Schemas.parseRoadsideServiceListJson(raw))
+    | Error(_) => ()
     }
   }
 
@@ -1024,7 +1213,7 @@ let make = () => {
       <div>
         <h1> {React.string("ГРУЗ.КОМ")} </h1>
         <p className="muted">
-          {React.string("Этап 3 • Международная логистика: CarGoRuqsat, Таможня, Страхование, GPS и SAFE")}
+          {React.string("ГРУЗ.КОМ • Полная платформа (Этапы 1–4: Биржа, ЭДО/ЭЦП, CarGoRuqsat, AI и Аналитика)")}
         </p>
       </div>
       {switch session {
@@ -1350,6 +1539,21 @@ let make = () => {
             className={"tab-btn " ++ (tab == Crm ? "active" : "")}
             onClick={_ => setTab(_ => Crm)}>
             {React.string("CRM продаж (" ++ Int.toString(Array.length(crmLeads)) ++ ")")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == AiDispatcher ? "active" : "")}
+            onClick={_ => setTab(_ => AiDispatcher)}>
+            {React.string("✨ AI-Диспетчер")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Ecosystem ? "active" : "")}
+            onClick={_ => setTab(_ => Ecosystem)}>
+            {React.string("Склады и Сервисы")}
+          </button>
+          <button
+            className={"tab-btn " ++ (tab == Analytics ? "active" : "")}
+            onClick={_ => setTab(_ => Analytics)}>
+            {React.string("Аналитика")}
           </button>
         </div>
 
@@ -2873,6 +3077,565 @@ let make = () => {
                 {React.string("Создать лид в CRM")}
               </button>
             </form>
+          </div>
+
+        | AiDispatcher =>
+          <div>
+            <div className="grid-2" style={{marginBottom: "14px"}}>
+              <div className="card">
+                <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                  {React.string("✨ Создание заявки из текста или голоса (AI-диспетчер)")}
+                </h3>
+                <p className="muted" style={{fontSize: "12px", marginBottom: "8px"}}>
+                  {React.string(
+                    "Вставьте сообщение из WhatsApp/Telegram или продиктуйте голосом — AI автоматически соберёт заявку.",
+                  )}
+                </p>
+                <form onSubmit={e => {let _ = onAiParseOrder(e, s)}}>
+                  <div className="field">
+                    <textarea
+                      className="input"
+                      rows={3}
+                      value={aiInputText}
+                      onChange={e => setAiInputText(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                  <div className="row">
+                    <button className="btn btn-primary" type_="submit">
+                      {React.string("Распознать AI-диспетчером")}
+                    </button>
+                    <button
+                      type_="button"
+                      className="btn btn-outline"
+                      onClick={_ =>
+                        setAiInputText(_ =>
+                          "Алматы — Урумчи, 22 тонны, рефрижератор, продукты питания, загрузка 18 декабря"
+                        )}>
+                      {React.string("🎙 Пример голосовой заявки KZ-CN")}
+                    </button>
+                  </div>
+                </form>
+
+                {switch aiParsed {
+                | Some(p) =>
+                  <div
+                    style={{
+                      marginTop: "12px",
+                      padding: "10px",
+                      background: "#f8fafc",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "8px",
+                    }}>
+                    <div className="row">
+                      <strong>
+                        {React.string(
+                          p.origin_city ++ " → " ++ p.destination_city ++ " (" ++ p.corridor ++ ")",
+                        )}
+                      </strong>
+                      <span className="badge">
+                        {React.string("Точность " ++ Int.toString(Float.toInt(p.confidence *. 100.0)) ++ "%")}
+                      </span>
+                    </div>
+                    <p className="muted" style={{fontSize: "12px", marginTop: "4px"}}>
+                      {React.string(
+                        p.cargo_name ++
+                        " • " ++
+                        Float.toString(p.weight_tons) ++
+                        " т • Кузов: " ++
+                        p.body_type ++
+                        " • Загрузка: " ++
+                        p.load_date,
+                      )}
+                    </p>
+                    <p style={{fontSize: "13px", fontWeight: "600", marginTop: "4px"}}>
+                      {React.string("Ориентировочная ставка: " ++ Domain.formatKzt(p.estimated_price_kzt))}
+                    </p>
+                    <p className="muted" style={{fontSize: "11px"}}>
+                      {React.string(p.assistant_notes)}
+                    </p>
+                    <p className="muted" style={{fontSize: "11px", marginTop: "4px"}}>
+                      {React.string(p.price_disclaimer)}
+                    </p>
+                    <button
+                      className="btn btn-emerald"
+                      style={{marginTop: "8px"}}
+                      onClick={_ => {let _ = onPublishAiCargo(p, s)}}>
+                      {React.string("Опубликовать груз на бирже")}
+                    </button>
+                  </div>
+                | None => React.null
+                }}
+              </div>
+
+              <div className="card">
+                <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                  {React.string("AI-анализ ориентировочной стоимости (Раздел 5.3)")}
+                </h3>
+                <form onSubmit={e => {let _ = onAiPriceEstimate(e, s)}}>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label> {React.string("Откуда")} </label>
+                      <input
+                        className="input"
+                        value={aiEstOrig}
+                        onChange={e => setAiEstOrig(_ => JsxEvent.Form.target(e)["value"])}
+                      />
+                    </div>
+                    <div className="field">
+                      <label> {React.string("Куда")} </label>
+                      <input
+                        className="input"
+                        value={aiEstDest}
+                        onChange={e => setAiEstDest(_ => JsxEvent.Form.target(e)["value"])}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label> {React.string("Тип кузова")} </label>
+                      <select
+                        className="select"
+                        value={aiEstBody}
+                        onChange={e => setAiEstBody(_ => JsxEvent.Form.target(e)["value"])}>
+                        <option value="tent"> {React.string("Тент 20т")} </option>
+                        <option value="reefer"> {React.string("Рефрижератор")} </option>
+                        <option value="container"> {React.string("Контейнер")} </option>
+                        <option value="lowboy"> {React.string("Трал (негабарит)")} </option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label> {React.string("Вес (тонн)")} </label>
+                      <input
+                        className="input"
+                        value={aiEstWeight}
+                        onChange={e => setAiEstWeight(_ => JsxEvent.Form.target(e)["value"])}
+                      />
+                    </div>
+                  </div>
+                  <div className="row" style={{marginBottom: "10px"}}>
+                    <label style={{fontSize: "13px"}}>
+                      <input
+                        type_="checkbox"
+                        checked={aiEstBackhaul}
+                        onChange={e => setAiEstBackhaul(_ => JsxEvent.Form.target(e)["checked"])}
+                      />
+                      {React.string(" Учесть обратную / попутную загрузку (-15%)")}
+                    </label>
+                    <button className="btn btn-primary" type_="submit">
+                      {React.string("Рассчитать ставку")}
+                    </button>
+                  </div>
+                </form>
+
+                {switch aiEstimate {
+                | Some(est) =>
+                  <div
+                    style={{
+                      padding: "10px",
+                      background: "#f8fafc",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "8px",
+                    }}>
+                    <div className="row">
+                      <strong>
+                        {React.string(
+                          "Рекомендуемая: " ++ Domain.formatKzt(est.recommended_kzt),
+                        )}
+                      </strong>
+                      <span className="badge badge-neutral">
+                        {React.string("~" ++ Int.toString(est.distance_km) ++ " км")}
+                      </span>
+                    </div>
+                    <p className="muted" style={{fontSize: "12px"}}>
+                      {React.string(
+                        "Диапазон рынка: " ++
+                        Domain.formatKzt(est.min_kzt) ++
+                        " — " ++
+                        Domain.formatKzt(est.max_kzt),
+                      )}
+                    </p>
+                    {est.factors
+                    ->Array.mapWithIndex((f, i) =>
+                      <p key={Int.toString(i)} className="muted" style={{fontSize: "11px"}}>
+                        {React.string("• " ++ f)}
+                      </p>
+                    )
+                    ->React.array}
+                    <p className="muted" style={{fontSize: "11px", marginTop: "4px"}}>
+                      {React.string(est.disclaimer)}
+                    </p>
+                  </div>
+                | None => React.null
+                }}
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="card">
+                <div className="row" style={{marginBottom: "8px"}}>
+                  <h3 style={{fontSize: "15px"}}>
+                    {React.string("AI-проверка комплектности документов (Раздел 5.4)")}
+                  </h3>
+                  <button
+                    className="btn btn-primary"
+                    onClick={_ => {let _ = onAiDocCheck("GRZ-2026-0842", s)}}>
+                    {React.string("Проверить рейс GRZ-2026-0842")}
+                  </button>
+                </div>
+                {switch aiDocReport {
+                | Some(rep) =>
+                  <div>
+                    <div className="row" style={{marginBottom: "8px"}}>
+                      <strong> {React.string("Рейс " ++ rep.shipment_code)} </strong>
+                      <span className={rep.score_pct >= 80 ? "badge" : "badge badge-warn"}>
+                        {React.string("Готовность комплекта: " ++ Int.toString(rep.score_pct) ++ "%")}
+                      </span>
+                    </div>
+                    {rep.items
+                    ->Array.map((it: Domain.aiDocCheckItem) =>
+                      <div
+                        key={it.check_code}
+                        style={{
+                          padding: "7px",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "6px",
+                          marginBottom: "6px",
+                        }}>
+                        <div className="row">
+                          <strong style={{fontSize: "13px"}}> {React.string(it.title)} </strong>
+                          <span className={it.status == "ok" ? "badge" : "badge badge-warn"}>
+                            {React.string(
+                              it.status == "ok"
+                                ? "✓ ОК"
+                                : it.status == "warning"
+                                ? "⚠ Проверить"
+                                : "✗ Отсутствует",
+                            )}
+                          </span>
+                        </div>
+                        <p className="muted" style={{fontSize: "11px"}}> {React.string(it.detail)} </p>
+                      </div>
+                    )
+                    ->React.array}
+                    <p className="muted" style={{fontSize: "11px", marginTop: "6px"}}>
+                      {React.string(rep.human_review_disclaimer)}
+                    </p>
+                  </div>
+                | None =>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(
+                      "Нажмите «Проверить рейс GRZ-2026-0842», чтобы сверить договор, ЭЦП, CMR, CarGoRuqsat, страховку и АВР.",
+                    )}
+                  </p>
+                }}
+              </div>
+
+              <div className="card">
+                <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                  {React.string("AI-помощник логиста (Раздел 5.2)")}
+                </h3>
+                <form className="row" onSubmit={e => {let _ = onAskAiAssistant(e, s)}}>
+                  <input
+                    className="input"
+                    style={{flex: "1"}}
+                    value={aiQuestion}
+                    onChange={e => setAiQuestion(_ => JsxEvent.Form.target(e)["value"])}
+                  />
+                  <button className="btn btn-primary" type_="submit">
+                    {React.string("Спросить AI")}
+                  </button>
+                </form>
+                {switch aiReply {
+                | Some(rep) =>
+                  <div
+                    style={{
+                      marginTop: "10px",
+                      padding: "10px",
+                      background: "#f8fafc",
+                      borderRadius: "8px",
+                      border: "1px solid #e2e8f0",
+                    }}>
+                    <p style={{fontSize: "13px"}}> {React.string(rep.answer)} </p>
+                    <div style={{marginTop: "8px"}}>
+                      {rep.suggested_actions
+                      ->Array.mapWithIndex((act, idx) =>
+                        <p key={Int.toString(idx)} className="muted" style={{fontSize: "12px"}}>
+                          {React.string("→ " ++ act)}
+                        </p>
+                      )
+                      ->React.array}
+                    </div>
+                  </div>
+                | None => React.null
+                }}
+              </div>
+            </div>
+          </div>
+
+        | Ecosystem =>
+          <div className="grid-2">
+            <div>
+              <form className="card" onSubmit={e => {let _ = onBookWarehouseSlot(e, s)}}>
+                <h3 style={{fontSize: "15px", marginBottom: "10px"}}>
+                  {React.string("Электронная запись на склады и СВХ (Раздел 14)")}
+                </h3>
+                <div className="field">
+                  <label> {React.string("Склад / терминал")} </label>
+                  <select
+                    className="select"
+                    value={whName}
+                    onChange={e => setWhName(_ => JsxEvent.Form.target(e)["value"])}>
+                    <option value="СВХ «Алматы-Логистик Парк»">
+                      {React.string("СВХ «Алматы-Логистик Парк»")}
+                    </option>
+                    <option value="Терминал «Хоргос — Восточные Ворота»">
+                      {React.string("Терминал «Хоргос — Восточные Ворота»")}
+                    </option>
+                    <option value="Логистический центр «Астана-Склад»">
+                      {React.string("Логистический центр «Астана-Склад»")}
+                    </option>
+                  </select>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label> {React.string("Город")} </label>
+                    <input
+                      className="input"
+                      value={whCity}
+                      onChange={e => setWhCity(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                  <div className="field">
+                    <label> {React.string("Ворота / рампа")} </label>
+                    <input
+                      className="input"
+                      value={whGate}
+                      onChange={e => setWhGate(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label> {React.string("Дата")} </label>
+                    <input
+                      className="input"
+                      value={whDate}
+                      onChange={e => setWhDate(_ => JsxEvent.Form.target(e)["value"])}
+                    />
+                  </div>
+                  <div className="field">
+                    <label> {React.string("Временной слот")} </label>
+                    <select
+                      className="select"
+                      value={whWindow}
+                      onChange={e => setWhWindow(_ => JsxEvent.Form.target(e)["value"])}>
+                      <option value="08:00–10:00"> {React.string("08:00–10:00")} </option>
+                      <option value="10:00–12:00"> {React.string("10:00–12:00")} </option>
+                      <option value="14:00–16:00"> {React.string("14:00–16:00")} </option>
+                      <option value="16:00–18:00"> {React.string("16:00–18:00")} </option>
+                    </select>
+                  </div>
+                </div>
+                <button className="btn btn-emerald" type_="submit">
+                  {React.string("Забронировать слот")}
+                </button>
+              </form>
+
+              {warehouseSlots
+              ->Array.map((sl: Domain.warehouseSlot) =>
+                <article key={sl.id} className="card">
+                  <div className="row">
+                    <strong> {React.string(sl.warehouse_name)} </strong>
+                    <span className="badge"> {React.string("✓ Подтверждён")} </span>
+                  </div>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(
+                      sl.city ++
+                      " • " ++
+                      sl.dock_gate ++
+                      " • " ++
+                      sl.slot_date ++
+                      " (" ++
+                      sl.time_window ++
+                      ")",
+                    )}
+                  </p>
+                </article>
+              )
+              ->React.array}
+            </div>
+
+            <div>
+              <div className="card">
+                <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                  {React.string("Сервисы для водителей на маршрутах (Раздел 15)")}
+                </h3>
+                <div className="grid-2">
+                  <select
+                    className="select"
+                    value={rdsCat}
+                    onChange={e => {
+                      let _ = onFilterRoadside(JsxEvent.Form.target(e)["value"], rdsCorridor)
+                    }}>
+                    <option value="ALL"> {React.string("Все категории")} </option>
+                    <option value="parking"> {React.string("Стоянки TIR")} </option>
+                    <option value="fuel"> {React.string("АЗС")} </option>
+                    <option value="sto"> {React.string("Грузовое СТО")} </option>
+                    <option value="hotel_shower"> {React.string("Гостиницы / Душ / Кафе")} </option>
+                    <option value="evacuation"> {React.string("Эвакуация 24/7")} </option>
+                  </select>
+                  <select
+                    className="select"
+                    value={rdsCorridor}
+                    onChange={e => {
+                      let _ = onFilterRoadside(rdsCat, JsxEvent.Form.target(e)["value"])
+                    }}>
+                    <option value="ALL"> {React.string("Все трассы")} </option>
+                    <option value="KZ-CN"> {React.string("KZ-CN (Хоргос)")} </option>
+                    <option value="KZ-RU"> {React.string("KZ-RU (Север/Запад)")} </option>
+                    <option value="KZ-UZ"> {React.string("KZ-UZ (Юг)")} </option>
+                    <option value="KZ"> {React.string("Внутренние трассы РК")} </option>
+                  </select>
+                </div>
+              </div>
+
+              {roadsideList
+              ->Array.map((r: Domain.roadsideService) =>
+                <article key={r.id} className="card">
+                  <div className="row">
+                    <strong> {React.string(r.name)} </strong>
+                    <span className="badge">
+                      {React.string(
+                        Domain.roadsideCategoryLabelRu(r.category) ++
+                        " • ★ " ++
+                        Float.toString(r.rating_avg),
+                      )}
+                    </span>
+                  </div>
+                  <p className="muted" style={{fontSize: "12px"}}>
+                    {React.string(r.highway_km ++ " • " ++ r.phone ++ (r.open_24h ? " • 24/7" : ""))}
+                  </p>
+                  {switch r.partner_perk {
+                  | Some(perk) =>
+                    <p style={{fontSize: "12px", color: "#047857", marginTop: "4px"}}>
+                      {React.string("🎁 " ++ perk)}
+                    </p>
+                  | None => React.null
+                  }}
+                </article>
+              )
+              ->React.array}
+            </div>
+          </div>
+
+        | Analytics =>
+          <div>
+            {switch analytics {
+            | None =>
+              <div className="card">
+                <p className="muted"> {React.string("Загрузка корпоративной аналитики...")} </p>
+              </div>
+            | Some(an) =>
+              <div>
+                <div className="grid-2" style={{marginBottom: "14px"}}>
+                  <div className="card" style={{marginBottom: "0"}}>
+                    <div className="row">
+                      <h3 style={{fontSize: "15px"}}>
+                        {React.string("Корпоративный кабинет аналитики (Раздел 18)")}
+                      </h3>
+                      <span className="badge">
+                        {React.string("Своевременность: " ++ Int.toString(an.on_time_rate_pct) ++ "%")}
+                      </span>
+                    </div>
+                    <p style={{fontSize: "22px", fontWeight: "700", margin: "10px 0 4px"}}>
+                      {React.string(Domain.formatKzt(an.total_spend_kzt))}
+                    </p>
+                    <p className="muted" style={{fontSize: "12px"}}>
+                      {React.string(
+                        "Всего рейсов: " ++
+                        Int.toString(an.total_shipments) ++
+                        " (активных: " ++
+                        Int.toString(an.active_shipments) ++
+                        ", доставлено: " ++
+                        Int.toString(an.delivered_shipments) ++
+                        ") • Средняя цена: " ++
+                        Domain.formatKzt(an.avg_price_kzt) ++
+                        " • Доля SAFE: " ++
+                        Int.toString(an.safe_share_pct) ++
+                        "%",
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="card" style={{marginBottom: "0"}}>
+                    <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                      {React.string("Расходы по месяцам")}
+                    </h3>
+                    {an.monthly_spend
+                    ->Array.map((m: Domain.monthlySpend) =>
+                      <div key={m.month} className="row" style={{marginBottom: "6px"}}>
+                        <span> {React.string(m.month ++ " (" ++ Int.toString(m.trips_count) ++ " рейсов)")} </span>
+                        <strong> {React.string(Domain.formatKzt(m.total_kzt))} </strong>
+                      </div>
+                    )
+                    ->React.array}
+                  </div>
+                </div>
+
+                <div className="grid-2">
+                  <div className="card">
+                    <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                      {React.string("Статистика по направлениям")}
+                    </h3>
+                    {an.corridor_breakdown
+                    ->Array.map((c: Domain.corridorStat) =>
+                      <div key={c.corridor} className="row" style={{marginBottom: "8px"}}>
+                        <div>
+                          <strong> {React.string(c.corridor)} </strong>
+                          <span className="muted" style={{marginLeft: "8px", fontSize: "12px"}}>
+                            {React.string(Int.toString(c.shipments_count) ++ " рейс(ов)")}
+                          </span>
+                        </div>
+                        <span>
+                          {React.string(
+                            Domain.formatKzt(c.total_kzt) ++
+                            " (ср. " ++
+                            Domain.formatKzt(c.avg_kzt) ++
+                            ")",
+                          )}
+                        </span>
+                      </div>
+                    )
+                    ->React.array}
+                  </div>
+
+                  <div className="card">
+                    <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
+                      {React.string("Рейтинг поставщиков (перевозчиков)")}
+                    </h3>
+                    {an.carrier_ranking
+                    ->Array.map((r: Domain.carrierRank) =>
+                      <div key={r.carrier_name} className="row" style={{marginBottom: "8px"}}>
+                        <div>
+                          <strong> {React.string(r.carrier_name)} </strong>
+                          <p className="muted" style={{fontSize: "12px"}}>
+                            {React.string(
+                              Int.toString(r.trips_count) ++
+                              " рейсов • Средняя ставка " ++
+                              Domain.formatKzt(r.avg_price_kzt),
+                            )}
+                          </p>
+                        </div>
+                        <span className="badge">
+                          {React.string("SLA " ++ Int.toString(r.on_time_pct) ++ "%")}
+                        </span>
+                      </div>
+                    )
+                    ->React.array}
+                  </div>
+                </div>
+              </div>
+            }}
           </div>
         }}
       </div>

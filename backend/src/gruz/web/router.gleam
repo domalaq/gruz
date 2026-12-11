@@ -9,6 +9,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import gruz/adapters/ai_dispatcher
 import gruz/adapters/otp_sender
 import gruz/adapters/ps_s3
 import gruz/auth/security.{type TokenClaims, TokenClaims}
@@ -26,6 +27,7 @@ import gruz/domain/settlement
 import gruz/domain/shipment.{ShipmentSummary}
 import gruz/domain/stage2
 import gruz/domain/stage3
+import gruz/domain/stage4
 import gruz/domain/verification
 import gruz/web/seo
 import gruz/web/ws_hub.{type WsHub}
@@ -160,6 +162,24 @@ pub fn handle_request(req: Request, ctx: Context) -> Response {
       record_gps_ping_handler(req, ctx, code)
     http.Post, ["api", "v1", "shipments", code, "safe"] ->
       transition_safe_escrow_handler(req, ctx, code)
+    http.Post, ["api", "v1", "ai", "parse-order"] ->
+      ai_parse_order_handler(req, ctx)
+    http.Post, ["api", "v1", "ai", "price-estimate"] ->
+      ai_price_estimate_handler(req, ctx)
+    http.Post, ["api", "v1", "ai", "documents", "check"] ->
+      ai_doc_check_handler(req, ctx)
+    http.Post, ["api", "v1", "ai", "assistant"] ->
+      ai_assistant_handler(req, ctx)
+    http.Get, ["api", "v1", "warehouses", "slots"] ->
+      list_warehouse_slots_handler(req, ctx)
+    http.Post, ["api", "v1", "warehouses", "slots"] ->
+      create_warehouse_slot_handler(req, ctx)
+    http.Get, ["api", "v1", "roadside-services"] ->
+      list_roadside_services_handler(req, ctx)
+    http.Post, ["api", "v1", "roadside-services"] ->
+      create_roadside_service_handler(req, ctx)
+    http.Get, ["api", "v1", "analytics", "corporate"] ->
+      corporate_analytics_handler(req, ctx)
 
     http.Get, ["routes", corridor] -> seo_corridor_page(corridor, ctx)
 
@@ -957,7 +977,7 @@ fn add_cargo_handler(req: Request, ctx: Context) -> Response {
     use corridor <- decode.field("corridor", decode.string)
     use load_date <- decode.field("load_date", decode.string)
     use cargo_name <- decode.field("cargo_name", decode.string)
-    use weight_tons <- decode.field("weight_tons", decode.float)
+    use weight_tons <- decode.field("weight_tons", json_number_decoder())
     use body_type <- decode.field("body_type", decode.string)
     use price_kzt <- decode.field("price_kzt", decode.int)
     use payment_model <- decode.field("payment_model", settlement.decoder())
@@ -2158,6 +2178,291 @@ fn transition_safe_escrow_handler(
         }
       }
   }
+}
+
+fn ai_parse_order_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use text <- decode.field("text", decode.string)
+    decode.success(text)
+  }
+  case json.parse(body, decoder) {
+    Error(_) ->
+      error_json(400, "Укажите текст или расшифровку голоса в поле text")
+    Ok(text) -> {
+      let parsed = ai_dispatcher.parse_natural_order(text)
+      let payload = parsed |> stage4.ai_parsed_cargo_to_json |> json.to_string
+      store.log_ai_action(
+        ctx.store,
+        claims.org_id,
+        claims.user_id,
+        "parse_order",
+        text,
+        payload,
+      )
+      wisp.json_response(payload, 200)
+    }
+  }
+}
+
+fn ai_price_estimate_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use origin_city <- decode.field("origin_city", decode.string)
+    use destination_city <- decode.field("destination_city", decode.string)
+    use body_type <- decode.optional_field("body_type", "tent", decode.string)
+    use weight_tons <- decode.optional_field(
+      "weight_tons",
+      20.0,
+      json_number_decoder(),
+    )
+    use is_backhaul <- decode.optional_field("is_backhaul", False, decode.bool)
+    decode.success(#(
+      origin_city,
+      destination_city,
+      body_type,
+      weight_tons,
+      is_backhaul,
+    ))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите origin_city и destination_city")
+    Ok(#(orig, dest, btype, w, bh)) -> {
+      let est = ai_dispatcher.estimate_price(orig, dest, btype, w, bh)
+      let payload = est |> stage4.ai_price_estimate_to_json |> json.to_string
+      store.log_ai_action(
+        ctx.store,
+        claims.org_id,
+        claims.user_id,
+        "price_estimate",
+        orig <> " -> " <> dest,
+        payload,
+      )
+      wisp.json_response(payload, 200)
+    }
+  }
+}
+
+fn ai_doc_check_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use shipment_code <- decode.field("shipment_code", decode.string)
+    decode.success(shipment_code)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите shipment_code")
+    Ok(code) ->
+      case
+        store.get_unified_card(ctx.store, code),
+        store.get_shipment_logistics_bundle(ctx.store, code)
+      {
+        Ok(card), Ok(bundle) -> {
+          let has_ins =
+            list.any(bundle.insurance_policies, fn(p) {
+              p.status == "active_policy"
+            })
+          let report =
+            ai_dispatcher.check_shipment_documents(
+              card,
+              bundle.corridor,
+              list.length(bundle.border_bookings),
+              has_ins,
+            )
+          let payload =
+            report |> stage4.ai_doc_check_report_to_json |> json.to_string
+          store.log_ai_action(
+            ctx.store,
+            claims.org_id,
+            claims.user_id,
+            "doc_check",
+            code,
+            payload,
+          )
+          wisp.json_response(payload, 200)
+        }
+        _, _ -> error_json(404, "Рейс не найден для AI-проверки документов")
+      }
+  }
+}
+
+fn ai_assistant_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use question <- decode.field("question", decode.string)
+    decode.success(question)
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Укажите вопрос в поле question")
+    Ok(q) -> {
+      let ans = ai_dispatcher.answer_question(q)
+      let payload = ans |> stage4.ai_assistant_reply_to_json |> json.to_string
+      store.log_ai_action(
+        ctx.store,
+        claims.org_id,
+        claims.user_id,
+        "assistant_qa",
+        q,
+        payload,
+      )
+      wisp.json_response(payload, 200)
+    }
+  }
+}
+
+fn list_warehouse_slots_handler(req: Request, ctx: Context) -> Response {
+  use _claims <- require_auth(req, ctx)
+  let items = store.list_warehouse_slots(ctx.store)
+  json.object([#("items", json.array(items, stage4.warehouse_slot_to_json))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn create_warehouse_slot_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use warehouse_name <- decode.field("warehouse_name", decode.string)
+    use city <- decode.field("city", decode.string)
+    use dock_gate <- decode.field("dock_gate", decode.string)
+    use slot_date <- decode.field("slot_date", decode.string)
+    use time_window <- decode.field("time_window", decode.string)
+    use shipment_code <- decode.optional_field(
+      "shipment_code",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(
+      warehouse_name,
+      city,
+      dock_gate,
+      slot_date,
+      time_window,
+      shipment_code,
+    ))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Заполните параметры слота на складе")
+    Ok(#(wh, city, gate, dt, win, code)) ->
+      case
+        store.create_warehouse_slot(
+          ctx.store,
+          claims.org_id,
+          wh,
+          city,
+          gate,
+          dt,
+          win,
+          code,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) -> {
+          ws_hub.publish(
+            ctx.hub,
+            PlatformNotification(
+              id: security.random_id("ntf"),
+              org_id: claims.org_id,
+              kind: "warehouse_slot",
+              title: "Запись на склад подтверждена",
+              body: created.warehouse_name
+                <> " • "
+                <> created.slot_date
+                <> " ("
+                <> created.time_window
+                <> ")",
+              entity_id: created.shipment_code,
+              created_at: "2026-12-11T12:15:00Z",
+            ),
+          )
+          created
+          |> stage4.warehouse_slot_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+        }
+      }
+  }
+}
+
+fn list_roadside_services_handler(req: Request, ctx: Context) -> Response {
+  let query = wisp.get_query(req)
+  let cat =
+    list.find(query, fn(p) { p.0 == "category" })
+    |> result.map(fn(p) { p.1 })
+    |> result.unwrap("ALL")
+  let cor =
+    list.find(query, fn(p) { p.0 == "corridor" })
+    |> result.map(fn(p) { p.1 })
+    |> result.unwrap("ALL")
+  let items = store.list_roadside_services(ctx.store, cat, cor)
+  json.object([#("items", json.array(items, stage4.roadside_service_to_json))])
+  |> json.to_string
+  |> wisp.json_response(200)
+}
+
+fn create_roadside_service_handler(req: Request, ctx: Context) -> Response {
+  use _claims <- require_auth(req, ctx)
+  use body <- wisp.require_string_body(req)
+  let decoder = {
+    use name <- decode.field("name", decode.string)
+    use category <- decode.field("category", decode.string)
+    use corridor <- decode.field("corridor", decode.string)
+    use highway_km <- decode.field("highway_km", decode.string)
+    use phone <- decode.field("phone", decode.string)
+    use partner_perk <- decode.optional_field(
+      "partner_perk",
+      None,
+      decode.optional(decode.string),
+    )
+    use lat <- decode.optional_field("lat", 43.2389, json_number_decoder())
+    use lng <- decode.optional_field("lng", 76.8897, json_number_decoder())
+    decode.success(#(
+      name,
+      category,
+      corridor,
+      highway_km,
+      phone,
+      partner_perk,
+      lat,
+      lng,
+    ))
+  }
+  case json.parse(body, decoder) {
+    Error(_) -> error_json(400, "Некорректные данные сервиса для водителей")
+    Ok(#(name, cat, cor, km, phone, perk, lat, lng)) ->
+      case
+        store.create_roadside_service(
+          ctx.store,
+          name,
+          cat,
+          cor,
+          km,
+          phone,
+          perk,
+          lat,
+          lng,
+        )
+      {
+        Error(msg) -> error_json(422, msg)
+        Ok(created) ->
+          created
+          |> stage4.roadside_service_to_json
+          |> json.to_string
+          |> wisp.json_response(201)
+      }
+  }
+}
+
+fn corporate_analytics_handler(req: Request, ctx: Context) -> Response {
+  use claims <- require_auth(req, ctx)
+  let report = store.get_corporate_analytics(ctx.store, claims.org_id)
+  report
+  |> stage4.corporate_analytics_to_json
+  |> json.to_string
+  |> wisp.json_response(200)
 }
 
 fn get_shipment_handler(code: String) -> Response {
