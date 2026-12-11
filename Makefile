@@ -26,7 +26,11 @@ frontend-build:
 frontend-dev:
 	npm --workspace frontend run dev
 
+mobile-dev:
+	npm --workspace mobile run dev
+
 check:
 	cd backend && gleam format --check src test && gleam test
 	npm run res:build
 	npm run test:contracts
+	npm --workspace mobile run test

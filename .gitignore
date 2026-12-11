@@ -11,4 +11,5 @@ node_modules/
 **/lib/
 **/*.res.mjs
 frontend/dist/
+mobile/dist/
 .expo/

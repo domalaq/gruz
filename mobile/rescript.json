@@ -1,5 +1,8 @@
 {
   "name": "@gruz/mobile",
+  "jsx": {
+    "version": 4
+  },
   "sources": [
     {
       "dir": "src",
@@ -14,6 +17,7 @@
   ],
   "suffix": ".res.mjs",
   "dependencies": [
+    "@rescript/react",
     "@gruz/client-shared"
   ]
 }
