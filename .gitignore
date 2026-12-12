@@ -5,6 +5,7 @@
 
 # Gleam / BEAM
 backend/build/
+erl_crash.dump
 
 # Node / ReScript / Vite
 node_modules/

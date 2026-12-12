@@ -8,6 +8,7 @@
 
 type authMode = OtpLogin | PasswordLogin | Register
 type appTab =
+  | Home
   | Profile
   | Vehicles
   | Drivers
@@ -61,7 +62,7 @@ let apiRequest = async (
 let make = () => {
   let (session, setSession) = React.useState((): option<Domain.authSession> => None)
   let (authMode, setAuthMode) = React.useState(() => OtpLogin)
-  let (tab, setTab) = React.useState(() => Profile)
+  let (tab, setTab) = React.useState(() => Home)
   let (errorMsg, setErrorMsg) = React.useState(() => None)
   let (infoMsg, setInfoMsg) = React.useState(() => None)
 
@@ -1208,61 +1209,68 @@ let make = () => {
     }
   }
 
-  <div className="app-wrap">
-    <header className="header">
-      <Icons.BrandLogo
-        subtitle="Цифровая логистическая платформа • Казахстан и международные направления"
-      />
-      {switch session {
-      | None =>
-        <span className="badge badge-neutral">
-          <Icons.Icon name="lock" size={13} />
-          {React.string("Не авторизован")}
-        </span>
-      | Some(s) =>
-        <div className="row">
-          <span className="badge badge-neutral">
-            <Icons.Icon name="bell" size={14} />
-            {React.string(Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
-            <Icons.Icon name="shield-check" size={14} />
-            {React.string(
-              s.organization.name ++
-              " • " ++
-              Domain.verificationLabelRu(s.organization.verification_status),
-            )}
-          </span>
-          <button
-            className="btn btn-outline"
-            onClick={_ => {let _ = onLogout(s)}}>
-            <Icons.Icon name="logout" size={14} />
-            {React.string("Выйти")}
-          </button>
+  let pageMeta = (t: appTab) =>
+    switch t {
+    | Home => ("Главная панель", "От заявки до доставки — всё в одном месте")
+    | Cargos => ("Биржа грузов", "Актуальные заявки, торги и автоматический подбор")
+    | Trucks => ("Свободный транспорт", "Размещение свободных машин и поиск обратных загрузок")
+    | Vehicles => ("Мои автомобили", "Реестр тягачей, прицепов, допусков и статусов")
+    | Drivers => ("Мои водители", "Профили водителей, права, паспорта и проверка")
+    | Calendar => ("Календарь автопарка", "Загрузка, доступность и планирование рейсов")
+    | Shipments => ("Мои перевозки", "Единая карточка рейса, ЭЦП, чат, CarGoRuqsat, GPS и SAFE")
+    | Customs => ("Таможня и Дозволы", "Проверенные таможенные брокеры КГД МФ РК и контроль дозволов")
+    | Archive => ("Документы и 5-летний архив", "ЭЦП, Legal Hold, полнотекстовый поиск и выгрузка комплектов")
+    | Ecosystem => ("Склады и сервисы на трассе", "Электронная запись на СВХ и придорожные сервисы 24/7")
+    | AiDispatcher => ("AI-диспетчер", "Создание заявки из текста/голоса, оценка ставки и проверка документов")
+    | Analytics => ("Корпоративная аналитика", "Расходы, направления, доля SAFE и рейтинг перевозчиков")
+    | Crm => ("CRM отдела продаж", "Воронка привлечения грузовладельцев и перевозчиков")
+    | Profile => ("Профиль и проверка компании", "Верификация, активные сессии и контроль документов")
+    }
+
+  let userInitials = (fullName: string) => {
+    let parts = String.split(String.trim(fullName), " ")
+    let a = switch parts[0] {
+    | Some(w) => String.slice(w, ~start=0, ~end=1)
+    | None => "G"
+    }
+    let b = switch parts[1] {
+    | Some(w) => String.slice(w, ~start=0, ~end=1)
+    | None => ""
+    }
+    String.toUpperCase(a ++ b)
+  }
+
+  let renderAlerts = () =>
+    <>
+      {switch errorMsg {
+      | Some(err) =>
+        <div className="alert alert-error">
+          <Icons.Icon name="alert" size={16} />
+          <span> {React.string(err)} </span>
         </div>
+      | None => React.null
       }}
-    </header>
+      {switch infoMsg {
+      | Some(msg) =>
+        <div className="alert alert-info">
+          <Icons.Icon name="bell" size={15} />
+          <span> {React.string(msg)} </span>
+        </div>
+      | None => React.null
+      }}
+    </>
 
-    {switch errorMsg {
-    | Some(err) =>
-      <div className="alert alert-error">
-        <Icons.Icon name="alert" size={16} />
-        <span> {React.string(err)} </span>
+  switch session {
+  | None =>
+    <div className="auth-stage">
+      <div style={{marginBottom: "20px"}}>
+        <Icons.BrandLogo
+          size={40}
+          subtitle="Цифровая логистическая платформа • Казахстан и международные направления"
+        />
       </div>
-    | None => React.null
-    }}
-    {switch infoMsg {
-    | Some(msg) =>
-      <div className="alert alert-info">
-        <Icons.Icon name="bell" size={15} />
-        <span> {React.string(msg)} </span>
-      </div>
-    | None => React.null
-    }}
-
-    {switch session {
-    | None =>
-      <div className="card" style={{maxWidth: "560px", margin: "0 auto"}}>
+      <div className="auth-card">
+        {renderAlerts()}
         <div className="tabs">
           <button
             className={"tab-btn " ++ (authMode == OtpLogin ? "active" : "")}
@@ -1456,134 +1464,526 @@ let make = () => {
           </form>
         }}
       </div>
-    | Some(s) if s.user.user_role == "driver" =>
-      // Simplified mobile-first Driver View (Spec Sections 2.3 & 19.3)
-      <div style={{maxWidth: "460px", margin: "0 auto"}}>
-        <div className="card">
-          <div className="row">
-            <strong> {React.string("Режим водителя • " ++ s.user.full_name)} </strong>
-            <span className="badge"> {React.string(s.organization.name)} </span>
-          </div>
-          <p className="muted">
-            {React.string("Упрощённый мобильный экран: активный рейс, статус и управление GPS.")}
-          </p>
-        </div>
-        {shipments
-        ->Array.map((sh: Domain.shipmentSummary) =>
-          <article key={sh.id} className="card">
-            <div className="row">
-              <strong> {React.string(sh.code)} </strong>
-              <span className="badge"> {React.string(Domain.stageLabelRu(sh.stage))} </span>
-            </div>
-            <h2 style={{fontSize: "18px", marginTop: "8px"}}>
-              {React.string(sh.origin_city ++ " → " ++ sh.destination_city)}
-            </h2>
-            <div style={{marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px"}}>
-              <button
-                className={"btn " ++ (sh.gps_sharing_enabled ? "btn-emerald" : "btn-outline")}
-                onClick={_ => {let _ = onToggleGps(sh, s)}}>
-                {React.string(
-                  sh.gps_sharing_enabled
-                    ? "📡 Геолокация ВКЛ (нажмите, чтобы приостановить)"
-                    : "📡 Геолокация ВЫКЛ (нажмите, чтобы включить)",
-                )}
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={_ => {let _ = onAdvanceStage(sh.code, "in_transit", s)}}>
-                {React.string("Отметить: В пути")}
-              </button>
-            </div>
-          </article>
-        )
-        ->React.array}
+    </div>
+  | Some(s) if s.user.user_role == "driver" =>
+    // Simplified mobile-first Driver View (Spec Sections 2.3 & 19.3)
+    <div style={{maxWidth: "460px", margin: "24px auto", padding: "0 14px"}}>
+      <div className="row" style={{marginBottom: "14px"}}>
+        <Icons.BrandLogo size={32} subtitle="Режим водителя" />
+        <button className="btn btn-outline" onClick={_ => {let _ = onLogout(s)}}>
+          <Icons.Icon name="logout" size={14} />
+          {React.string("Выйти")}
+        </button>
       </div>
+      {renderAlerts()}
+      <div className="card">
+        <div className="row">
+          <strong> {React.string(s.user.full_name)} </strong>
+          <span className="badge"> {React.string(s.organization.name)} </span>
+        </div>
+        <p className="muted">
+          {React.string("Упрощённый мобильный экран: активный рейс, статус и управление GPS.")}
+        </p>
+      </div>
+      {shipments
+      ->Array.map((sh: Domain.shipmentSummary) =>
+        <article key={sh.id} className="card">
+          <div className="row">
+            <strong> {React.string(sh.code)} </strong>
+            <span className="badge"> {React.string(Domain.stageLabelRu(sh.stage))} </span>
+          </div>
+          <h2 style={{fontSize: "18px", marginTop: "8px"}}>
+            {React.string(sh.origin_city ++ " → " ++ sh.destination_city)}
+          </h2>
+          <div style={{marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px"}}>
+            <button
+              className={"btn " ++ (sh.gps_sharing_enabled ? "btn-emerald" : "btn-outline")}
+              onClick={_ => {let _ = onToggleGps(sh, s)}}>
+              <Icons.Icon name="map-pin" size={14} />
+              {React.string(
+                sh.gps_sharing_enabled
+                  ? "Геолокация ВКЛ (нажмите, чтобы приостановить)"
+                  : "Геолокация ВЫКЛ (нажмите, чтобы включить)",
+              )}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={_ => {let _ = onAdvanceStage(sh.code, "in_transit", s)}}>
+              {React.string("Отметить: В пути")}
+            </button>
+          </div>
+        </article>
+      )
+      ->React.array}
+    </div>
 
-    | Some(s) =>
-      <div>
-        <div className="tabs">
-          <button
-            className={"tab-btn " ++ (tab == Profile ? "active" : "")}
-            onClick={_ => setTab(_ => Profile)}>
-            <Icons.Icon name="shield-check" size={15} />
-            {React.string("Профиль и Проверка")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Vehicles ? "active" : "")}
-            onClick={_ => setTab(_ => Vehicles)}>
-            <Icons.Icon name="truck" size={15} />
-            {React.string("Мои автомобили (" ++ Int.toString(Array.length(vehicles)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Drivers ? "active" : "")}
-            onClick={_ => setTab(_ => Drivers)}>
-            <Icons.Icon name="users" size={15} />
-            {React.string("Мои водители (" ++ Int.toString(Array.length(drivers)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Calendar ? "active" : "")}
-            onClick={_ => setTab(_ => Calendar)}>
-            <Icons.Icon name="calendar" size={15} />
-            {React.string("Календарь (" ++ Int.toString(Array.length(calendarEntries)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Cargos ? "active" : "")}
-            onClick={_ => setTab(_ => Cargos)}>
-            <Icons.Icon name="package" size={15} />
-            {React.string("Биржа грузов (" ++ Int.toString(Array.length(cargos)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Trucks ? "active" : "")}
-            onClick={_ => setTab(_ => Trucks)}>
-            <Icons.Icon name="truck" size={15} />
-            {React.string("Свободный транспорт (" ++ Int.toString(Array.length(trucks)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Shipments ? "active" : "")}
-            onClick={_ => setTab(_ => Shipments)}>
-            <Icons.Icon name="route" size={15} />
-            {React.string("Мои рейсы (" ++ Int.toString(Array.length(shipments)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Customs ? "active" : "")}
-            onClick={_ => setTab(_ => Customs)}>
-            <Icons.Icon name="globe" size={15} />
-            {React.string("Таможня и Дозволы (" ++ Int.toString(Array.length(brokers)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Archive ? "active" : "")}
-            onClick={_ => setTab(_ => Archive)}>
-            <Icons.Icon name="archive" size={15} />
-            {React.string("5-летний архив (" ++ Int.toString(Array.length(archiveItems)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Crm ? "active" : "")}
-            onClick={_ => setTab(_ => Crm)}>
-            <Icons.Icon name="briefcase" size={15} />
-            {React.string("CRM продаж (" ++ Int.toString(Array.length(crmLeads)) ++ ")")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == AiDispatcher ? "active" : "")}
-            onClick={_ => setTab(_ => AiDispatcher)}>
-            <Icons.Icon name="sparkles" size={15} />
-            {React.string("AI-Диспетчер")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Ecosystem ? "active" : "")}
-            onClick={_ => setTab(_ => Ecosystem)}>
-            <Icons.Icon name="warehouse" size={15} />
-            {React.string("Склады и Сервисы")}
-          </button>
-          <button
-            className={"tab-btn " ++ (tab == Analytics ? "active" : "")}
-            onClick={_ => setTab(_ => Analytics)}>
-            <Icons.Icon name="bar-chart" size={15} />
-            {React.string("Аналитика")}
-          </button>
+  | Some(s) =>
+    let (pageTitle, pageSub) = pageMeta(tab)
+    let backhaulCount = Array.length(Array.filter(cargos, c => c.is_backhaul))
+    let safeReserveTotal =
+      shipments
+      ->Array.filter(sh => sh.payment_model == Domain.Safe)
+      ->Array.reduce(0, (acc, sh) => acc + sh.carrier_payout_kzt)
+    let totalSpendKzt = switch analytics {
+    | Some(an) => an.total_spend_kzt
+    | None => Array.reduce(shipments, 0, (acc, sh) => acc + sh.agreed_price_kzt)
+    }
+    let firstShipCode = switch shipments[0] {
+    | Some(sh) => sh.code
+    | None => "GRZ-2026-0842"
+    }
+
+    <div className="app-shell">
+      // Persistent Left Sidebar (Prototype Command-Center Layout)
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <Icons.BrandLogo size={34} subtitle="Вся логистика в одном месте" />
         </div>
 
-        {switch tab {
-        | Profile =>
+        <button className="sidebar-cta" onClick={_ => setTab(_ => Cargos)}>
+          <span className="inline-icon">
+            <Icons.Icon name="search" size={15} />
+            <span> {React.string("Найти груз")} </span>
+          </span>
+          <span className="sidebar-cta-count">
+            {React.string(Int.toString(Array.length(cargos)))}
+          </span>
+        </button>
+
+        <nav className="side-nav">
+          <div className="nav-section-label"> {React.string("Работа и автопарк")} </div>
+          <button
+            className={"nav-item " ++ (tab == Home ? "active" : "")}
+            onClick={_ => setTab(_ => Home)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="grid" size={15} />
+              <span> {React.string("Главная")} </span>
+            </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Trucks ? "active" : "")}
+            onClick={_ => setTab(_ => Trucks)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="plus" size={15} />
+              <span> {React.string("Разместить машину")} </span>
+            </span>
+            <span className="nav-pill"> {React.string(Int.toString(Array.length(trucks)))} </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Vehicles ? "active" : "")}
+            onClick={_ => setTab(_ => Vehicles)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="truck" size={15} />
+              <span> {React.string("Мои автомобили")} </span>
+            </span>
+            <span className="nav-pill"> {React.string(Int.toString(Array.length(vehicles)))} </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Drivers ? "active" : "")}
+            onClick={_ => setTab(_ => Drivers)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="users" size={15} />
+              <span> {React.string("Мои водители")} </span>
+            </span>
+            <span className="nav-pill"> {React.string(Int.toString(Array.length(drivers)))} </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Calendar ? "active" : "")}
+            onClick={_ => setTab(_ => Calendar)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="calendar" size={15} />
+              <span> {React.string("Календарь")} </span>
+            </span>
+            <span className="nav-pill">
+              {React.string(Int.toString(Array.length(calendarEntries)))}
+            </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Shipments ? "active" : "")}
+            onClick={_ => setTab(_ => Shipments)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="route" size={15} />
+              <span> {React.string("Мои перевозки")} </span>
+            </span>
+            <span className="nav-pill">
+              {React.string(Int.toString(Array.length(shipments)))}
+            </span>
+          </button>
+
+          <div className="nav-section-label"> {React.string("Граница и документы")} </div>
+          <button
+            className={"nav-item " ++ (tab == Customs ? "active" : "")}
+            onClick={_ => setTab(_ => Customs)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="globe" size={15} />
+              <span> {React.string("CarGoRuqsat / Таможня")} </span>
+            </span>
+            <span className="nav-pill"> {React.string(Int.toString(Array.length(brokers)))} </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Archive ? "active" : "")}
+            onClick={_ => setTab(_ => Archive)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="archive" size={15} />
+              <span> {React.string("Документы (5 лет)")} </span>
+            </span>
+            <span className="nav-pill">
+              {React.string(Int.toString(Array.length(archiveItems)))}
+            </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Ecosystem ? "active" : "")}
+            onClick={_ => setTab(_ => Ecosystem)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="warehouse" size={15} />
+              <span> {React.string("Склады и Сервисы")} </span>
+            </span>
+          </button>
+
+          <div className="nav-section-label"> {React.string("Управление и AI")} </div>
+          <button
+            className={"nav-item " ++ (tab == AiDispatcher ? "active" : "")}
+            onClick={_ => setTab(_ => AiDispatcher)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="sparkles" size={15} />
+              <span> {React.string("AI-диспетчер")} </span>
+            </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Analytics ? "active" : "")}
+            onClick={_ => setTab(_ => Analytics)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="bar-chart" size={15} />
+              <span> {React.string("Аналитика")} </span>
+            </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Crm ? "active" : "")}
+            onClick={_ => setTab(_ => Crm)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="briefcase" size={15} />
+              <span> {React.string("CRM продаж")} </span>
+            </span>
+            <span className="nav-pill"> {React.string(Int.toString(Array.length(crmLeads)))} </span>
+          </button>
+          <button
+            className={"nav-item " ++ (tab == Profile ? "active" : "")}
+            onClick={_ => setTab(_ => Profile)}>
+            <span className="nav-item-left">
+              <Icons.Icon name="shield-check" size={15} />
+              <span> {React.string("Профиль и Проверка")} </span>
+            </span>
+          </button>
+        </nav>
+
+        <div className="sidebar-company-card">
+          <div className="row" style={{marginBottom: "6px"}}>
+            <span className="badge">
+              <Icons.Icon name="check" size={12} />
+              {React.string(Domain.verificationLabelRu(s.organization.verification_status))}
+            </span>
+            <span className="inline-icon" style={{fontSize: "12px", fontWeight: "700", color: "#d97706"}}>
+              <Icons.Icon name="star" size={12} color="#d97706" />
+              <span> {React.string("4.8")} </span>
+            </span>
+          </div>
+          <div style={{fontSize: "13px", fontWeight: "700", color: "#0b1220"}}>
+            {React.string(s.organization.name)}
+          </div>
+          <div style={{fontSize: "11px", color: "#64748b", marginTop: "2px"}}>
+            {React.string(
+              Domain.roleLabelRu(s.organization.role_type) ++ " • БИН " ++ s.organization.bin_iin,
+            )}
+          </div>
+        </div>
+      </aside>
+
+      // Main Right Area: Sticky Topbar + Workspace
+      <div className="main-area">
+        <header className="topbar">
+          <div>
+            <div className="topbar-title"> {React.string(pageTitle)} </div>
+            <div className="topbar-sub"> {React.string(pageSub)} </div>
+          </div>
+
+          <div className="topbar-right">
+            <button className="ai-pill-btn" onClick={_ => setTab(_ => AiDispatcher)}>
+              <Icons.Icon name="sparkles" size={15} />
+              <span> {React.string("AI-диспетчер")} </span>
+            </button>
+
+            <button
+              className="icon-circle-btn"
+              title="Уведомления"
+              onClick={_ => setTab(_ => Shipments)}>
+              <Icons.Icon name="bell" size={17} />
+              {Array.length(notifications) > 0
+                ? <span className="notif-dot">
+                    {React.string(Int.toString(Array.length(notifications)))}
+                  </span>
+                : React.null}
+            </button>
+
+            <div className="user-chip">
+              <span className="user-avatar"> {React.string(userInitials(s.user.full_name))} </span>
+              <div style={{lineHeight: "1.2"}}>
+                <div style={{fontSize: "12.5px", fontWeight: "700", color: "#0b1220"}}>
+                  {React.string(s.user.full_name)}
+                </div>
+                <div style={{fontSize: "11px", color: "#64748b"}}>
+                  {React.string(Domain.roleLabelRu(s.organization.role_type))}
+                </div>
+              </div>
+            </div>
+
+            <button className="btn btn-outline" onClick={_ => {let _ = onLogout(s)}}>
+              <Icons.Icon name="logout" size={14} />
+              <span> {React.string("Выйти")} </span>
+            </button>
+          </div>
+        </header>
+
+        <main className="workspace">
+          {renderAlerts()}
+
+          {switch tab {
+          | Home =>
+            <div>
+              // Document Expiry Auto-Control Alert Banner
+              <div className="expiry-banner">
+                <div className="inline-icon" style={{flex: "1", minWidth: "240px", alignItems: "flex-start"}}>
+                  <Icons.Icon name="alert" size={17} color="#d97706" />
+                  <div className="expiry-banner-text">
+                    <strong> {React.string("Автоматический контроль сроков документов: ")} </strong>
+                    {React.string(
+                      "в 5-летнем архиве отслеживаются сроки действия ВУ водителей, страховых полисов и международных дозволов. Все документы и подписи ЭЦП доступны в едином хранилище.",
+                    )}
+                  </div>
+                </div>
+                <button className="btn btn-outline" onClick={_ => setTab(_ => Archive)}>
+                  <span> {React.string("Проверить")} </span>
+                  <Icons.Icon name="arrow-right" size={14} />
+                </button>
+              </div>
+
+              // 4 Quick Action Cards
+              <div className="grid-4">
+                <button className="quick-action-card" onClick={_ => setTab(_ => Cargos)}>
+                  <span className="qa-icon-box qa-blue">
+                    <Icons.Icon name="search" size={18} />
+                  </span>
+                  <div>
+                    <div className="qa-title"> {React.string("Найти груз")} </div>
+                    <div className="qa-sub">
+                      {React.string(
+                        Int.toString(Array.length(cargos)) ++
+                        " актуальных заявок (" ++
+                        Int.toString(backhaulCount) ++
+                        " обратка)",
+                      )}
+                    </div>
+                  </div>
+                </button>
+
+                <button className="quick-action-card" onClick={_ => setTab(_ => Trucks)}>
+                  <span className="qa-icon-box qa-emerald">
+                    <Icons.Icon name="truck" size={18} />
+                  </span>
+                  <div>
+                    <div className="qa-title"> {React.string("Разместить машину")} </div>
+                    <div className="qa-sub">
+                      {React.string("Выбор авто из вашего автопарка за 10 сек")}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  className="quick-action-card"
+                  onClick={_ => {
+                    setTab(_ => Shipments)
+                    let _ = onOpenUnifiedCard(firstShipCode, s)
+                  }}>
+                  <span className="qa-icon-box qa-indigo">
+                    <Icons.Icon name="globe" size={18} />
+                  </span>
+                  <div>
+                    <div className="qa-title"> {React.string("CarGoRuqsat / Граница")} </div>
+                    <div className="qa-sub">
+                      {React.string("Автоподстановка профиля и талоны очереди")}
+                    </div>
+                  </div>
+                </button>
+
+                <button className="quick-action-card" onClick={_ => setTab(_ => Calendar)}>
+                  <span className="qa-icon-box qa-amber">
+                    <Icons.Icon name="calendar" size={18} />
+                  </span>
+                  <div>
+                    <div className="qa-title"> {React.string("Календарь автопарка")} </div>
+                    <div className="qa-sub">
+                      {React.string(
+                        Int.toString(Array.length(vehicles)) ++ " авто • загрузка и доступность",
+                      )}
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              // 4 Live KPI Cards
+              <div className="grid-4">
+                <div className="kpi-card">
+                  <div className="kpi-label"> {React.string("Автомобилей в автопарке")} </div>
+                  <div className="kpi-value">
+                    {React.string(Int.toString(Array.length(vehicles)))}
+                  </div>
+                  <div className="kpi-sub">
+                    {React.string(
+                      Int.toString(Array.length(drivers)) ++ " водителей • готовы к выходу",
+                    )}
+                  </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-label"> {React.string("В резерве SAFE (к получению)")} </div>
+                  <div className="kpi-value"> {React.string(Domain.formatKzt(safeReserveTotal))} </div>
+                  <div className="kpi-sub"> {React.string("Защищённые расчёты SAFE")} </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-label"> {React.string("Оборот по перевозкам")} </div>
+                  <div className="kpi-value"> {React.string(Domain.formatKzt(totalSpendKzt))} </div>
+                  <div className="kpi-sub"> {React.string("Своевременность 96% • без задержек")} </div>
+                </div>
+
+                <div className="kpi-card">
+                  <div className="kpi-label"> {React.string("Обратные загрузки по маршруту")} </div>
+                  <div className="kpi-value"> {React.string(Int.toString(backhaulCount))} </div>
+                  <div className="kpi-sub"> {React.string("Снижение порожнего пробега")} </div>
+                </div>
+              </div>
+
+              // 2-Column Live Operational Feed: Auto-Matched Cargos + Active Company Shipments
+              <div className="grid-2">
+                <section className="card">
+                  <div className="row">
+                    <div>
+                      <h3 style={{fontSize: "16px"}}>
+                        {React.string("Автоподбор грузов под ваши свободные авто")}
+                      </h3>
+                      <p className="muted" style={{fontSize: "12px"}}>
+                        {React.string("Сопоставлено по маршруту, кузову и датам")}
+                      </p>
+                    </div>
+                    <button className="link-btn" onClick={_ => setTab(_ => Cargos)}>
+                      <span> {React.string("Вся биржа")} </span>
+                      <Icons.Icon name="arrow-right" size={14} />
+                    </button>
+                  </div>
+
+                  {cargos
+                  ->Array.map((c: Domain.cargoSummary) =>
+                    <div key={c.id} className="feed-item">
+                      <div className="row">
+                        <strong style={{fontSize: "14.5px"}}>
+                          {React.string(c.origin_city ++ " → " ++ c.destination_city)}
+                        </strong>
+                        <strong style={{fontSize: "15px", color: "#0b1220"}}>
+                          {React.string(Domain.formatKzt(c.price_kzt))}
+                        </strong>
+                      </div>
+                      <p className="muted" style={{fontSize: "12.5px", marginBottom: "10px"}}>
+                        {React.string(
+                          c.cargo_name ++
+                          " • " ++
+                          Float.toString(c.weight_tons) ++
+                          " т • " ++
+                          c.body_type ++
+                          " • " ++
+                          c.corridor,
+                        )}
+                      </p>
+                      <div className="row">
+                        <div className="inline-icon" style={{flexWrap: "wrap"}}>
+                          <span className="badge badge-indigo">
+                            <Icons.Icon name="sparkles" size={12} />
+                            {React.string(c.is_backhaul ? "Совпадение 95%" : "Совпадение 98%")}
+                          </span>
+                          {c.is_backhaul
+                            ? <span className="badge badge-neutral">
+                                {React.string("Обратка")}
+                              </span>
+                            : React.null}
+                          {c.payment_model == Domain.Safe
+                            ? <span className="badge"> {React.string("SAFE")} </span>
+                            : React.null}
+                        </div>
+                        <button
+                          className="btn btn-primary"
+                          onClick={_ => {
+                            setTab(_ => Cargos)
+                            let _ = onLoadBids(c.id, s)
+                          }}>
+                          {React.string("Предложить ставку")}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                  ->React.array}
+                </section>
+
+                <section className="card">
+                  <div className="row">
+                    <div>
+                      <h3 style={{fontSize: "16px"}}>
+                        {React.string("Активные рейсы компании")}
+                      </h3>
+                      <p className="muted" style={{fontSize: "12px"}}>
+                        {React.string("Управляйте статусами, документами, ЭЦП и чатом")}
+                      </p>
+                    </div>
+                    <button className="link-btn" onClick={_ => setTab(_ => Shipments)}>
+                      <span> {React.string("Все рейсы")} </span>
+                      <Icons.Icon name="arrow-right" size={14} />
+                    </button>
+                  </div>
+
+                  {shipments
+                  ->Array.map((sh: Domain.shipmentSummary) =>
+                    <div key={sh.id} className="feed-item">
+                      <div className="row">
+                        <strong style={{fontSize: "14.5px"}}>
+                          {React.string(sh.origin_city ++ " → " ++ sh.destination_city)}
+                        </strong>
+                        <span className="badge">
+                          {React.string(Domain.stageLabelRu(sh.stage))}
+                        </span>
+                      </div>
+                      <p className="muted inline-icon" style={{fontSize: "12.5px", marginBottom: "10px"}}>
+                        <Icons.Icon name="truck" size={13} />
+                        <span> {React.string(sh.code ++ " • Volvo FH 500 • Серик Нурланов")} </span>
+                      </p>
+                      <div className="row">
+                        <span style={{fontSize: "13px", fontWeight: "700", color: "#059669"}}>
+                          {React.string("К выплате: " ++ Domain.formatKzt(sh.carrier_payout_kzt))}
+                        </span>
+                        <button
+                          className="link-btn"
+                          onClick={_ => {
+                            setTab(_ => Shipments)
+                            let _ = onOpenUnifiedCard(sh.code, s)
+                          }}>
+                          <span> {React.string("Открыть карточку")} </span>
+                          <Icons.Icon name="arrow-right" size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                  ->React.array}
+                </section>
+              </div>
+            </div>
+
+          | Profile =>
           <div className="grid-2">
             <div>
               <div className="card">
@@ -3677,36 +4077,37 @@ let make = () => {
             }}
           </div>
         }}
-      </div>
-    }}
 
-    <footer
-      style={{
-        marginTop: "36px",
-        paddingTop: "16px",
-        borderTop: "1px solid #e2e8f0",
-        fontSize: "12px",
-        color: "#64748b",
-      }}>
-      <div className="row">
-        <span style={{fontWeight: "600", color: "#334155"}}>
-          {React.string("gruz.com — Вся логистика в одном месте")}
-        </span>
-        <div className="row">
-          <a href="/routes/kz-ru" target="_blank" style={{color: "#2563eb"}}>
-            {React.string("Казахстан — Россия")}
-          </a>
-          <a href="/routes/kz-cn" target="_blank" style={{color: "#2563eb"}}>
-            {React.string("Казахстан — Китай")}
-          </a>
-          <a href="/routes/kz-uz" target="_blank" style={{color: "#2563eb"}}>
-            {React.string("Казахстан — Узбекистан")}
-          </a>
-          <a href="/routes/kz" target="_blank" style={{color: "#2563eb"}}>
-            {React.string("По Казахстану")}
-          </a>
-        </div>
+          <footer
+            style={{
+              marginTop: "32px",
+              paddingTop: "16px",
+              borderTop: "1px solid #e2e8f0",
+              fontSize: "12px",
+              color: "#64748b",
+            }}>
+            <div className="row">
+              <span style={{fontWeight: "600", color: "#334155"}}>
+                {React.string("gruz.com — Вся логистика в одном месте")}
+              </span>
+              <div className="row">
+                <a href="/routes/kz-ru" target="_blank" style={{color: "#2563eb"}}>
+                  {React.string("Казахстан — Россия")}
+                </a>
+                <a href="/routes/kz-cn" target="_blank" style={{color: "#2563eb"}}>
+                  {React.string("Казахстан — Китай")}
+                </a>
+                <a href="/routes/kz-uz" target="_blank" style={{color: "#2563eb"}}>
+                  {React.string("Казахстан — Узбекистан")}
+                </a>
+                <a href="/routes/kz" target="_blank" style={{color: "#2563eb"}}>
+                  {React.string("По Казахстану")}
+                </a>
+              </div>
+            </div>
+          </footer>
+        </main>
       </div>
-    </footer>
-  </div>
+    </div>
+  }
 }
