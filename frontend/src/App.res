@@ -280,7 +280,7 @@ let make = () => {
     | Some(s) =>
       let cleanup = LiveSocket.connectNotifications(~token=s.token, ~onNotification=ntf => {
         setNotifications(prev => Array.concat([ntf], prev))
-        setInfoMsg(_ => Some("🔔 " ++ ntf.title ++ ": " ++ ntf.body))
+        setInfoMsg(_ => Some("Уведомление: " ++ ntf.title ++ " — " ++ ntf.body))
       })
       Some(cleanup)
     }
@@ -1210,20 +1210,23 @@ let make = () => {
 
   <div className="app-wrap">
     <header className="header">
-      <div>
-        <h1> {React.string("ГРУЗ.КОМ")} </h1>
-        <p className="muted">
-          {React.string("ГРУЗ.КОМ • Полная платформа (Этапы 1–4: Биржа, ЭДО/ЭЦП, CarGoRuqsat, AI и Аналитика)")}
-        </p>
-      </div>
+      <Icons.BrandLogo
+        subtitle="Цифровая логистическая платформа • Казахстан и международные направления"
+      />
       {switch session {
-      | None => <span className="badge badge-neutral"> {React.string("Не авторизован")} </span>
+      | None =>
+        <span className="badge badge-neutral">
+          <Icons.Icon name="lock" size={13} />
+          {React.string("Не авторизован")}
+        </span>
       | Some(s) =>
         <div className="row">
           <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
+            <Icons.Icon name="bell" size={14} />
+            {React.string(Int.toString(Array.length(notifications)))}
           </span>
           <span className="badge">
+            <Icons.Icon name="shield-check" size={14} />
             {React.string(
               s.organization.name ++
               " • " ++
@@ -1233,6 +1236,7 @@ let make = () => {
           <button
             className="btn btn-outline"
             onClick={_ => {let _ = onLogout(s)}}>
+            <Icons.Icon name="logout" size={14} />
             {React.string("Выйти")}
           </button>
         </div>
@@ -1240,11 +1244,19 @@ let make = () => {
     </header>
 
     {switch errorMsg {
-    | Some(err) => <div className="alert alert-error"> {React.string(err)} </div>
+    | Some(err) =>
+      <div className="alert alert-error">
+        <Icons.Icon name="alert" size={16} />
+        <span> {React.string(err)} </span>
+      </div>
     | None => React.null
     }}
     {switch infoMsg {
-    | Some(msg) => <div className="alert alert-info"> {React.string(msg)} </div>
+    | Some(msg) =>
+      <div className="alert alert-info">
+        <Icons.Icon name="bell" size={15} />
+        <span> {React.string(msg)} </span>
+      </div>
     | None => React.null
     }}
 
@@ -1493,66 +1505,79 @@ let make = () => {
           <button
             className={"tab-btn " ++ (tab == Profile ? "active" : "")}
             onClick={_ => setTab(_ => Profile)}>
+            <Icons.Icon name="shield-check" size={15} />
             {React.string("Профиль и Проверка")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Vehicles ? "active" : "")}
             onClick={_ => setTab(_ => Vehicles)}>
+            <Icons.Icon name="truck" size={15} />
             {React.string("Мои автомобили (" ++ Int.toString(Array.length(vehicles)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Drivers ? "active" : "")}
             onClick={_ => setTab(_ => Drivers)}>
+            <Icons.Icon name="users" size={15} />
             {React.string("Мои водители (" ++ Int.toString(Array.length(drivers)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Calendar ? "active" : "")}
             onClick={_ => setTab(_ => Calendar)}>
+            <Icons.Icon name="calendar" size={15} />
             {React.string("Календарь (" ++ Int.toString(Array.length(calendarEntries)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Cargos ? "active" : "")}
             onClick={_ => setTab(_ => Cargos)}>
+            <Icons.Icon name="package" size={15} />
             {React.string("Биржа грузов (" ++ Int.toString(Array.length(cargos)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Trucks ? "active" : "")}
             onClick={_ => setTab(_ => Trucks)}>
+            <Icons.Icon name="truck" size={15} />
             {React.string("Свободный транспорт (" ++ Int.toString(Array.length(trucks)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Shipments ? "active" : "")}
             onClick={_ => setTab(_ => Shipments)}>
+            <Icons.Icon name="route" size={15} />
             {React.string("Мои рейсы (" ++ Int.toString(Array.length(shipments)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Customs ? "active" : "")}
             onClick={_ => setTab(_ => Customs)}>
+            <Icons.Icon name="globe" size={15} />
             {React.string("Таможня и Дозволы (" ++ Int.toString(Array.length(brokers)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Archive ? "active" : "")}
             onClick={_ => setTab(_ => Archive)}>
+            <Icons.Icon name="archive" size={15} />
             {React.string("5-летний архив (" ++ Int.toString(Array.length(archiveItems)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Crm ? "active" : "")}
             onClick={_ => setTab(_ => Crm)}>
+            <Icons.Icon name="briefcase" size={15} />
             {React.string("CRM продаж (" ++ Int.toString(Array.length(crmLeads)) ++ ")")}
           </button>
           <button
             className={"tab-btn " ++ (tab == AiDispatcher ? "active" : "")}
             onClick={_ => setTab(_ => AiDispatcher)}>
-            {React.string("✨ AI-Диспетчер")}
+            <Icons.Icon name="sparkles" size={15} />
+            {React.string("AI-Диспетчер")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Ecosystem ? "active" : "")}
             onClick={_ => setTab(_ => Ecosystem)}>
+            <Icons.Icon name="warehouse" size={15} />
             {React.string("Склады и Сервисы")}
           </button>
           <button
             className={"tab-btn " ++ (tab == Analytics ? "active" : "")}
             onClick={_ => setTab(_ => Analytics)}>
+            <Icons.Icon name="bar-chart" size={15} />
             {React.string("Аналитика")}
           </button>
         </div>
@@ -1564,10 +1589,7 @@ let make = () => {
               <div className="card">
                 <div className="row">
                   <strong> {React.string(s.organization.name)} </strong>
-                  <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
+                  <span className="badge">
                     {React.string(Domain.verificationLabelRu(s.organization.verification_status))}
                   </span>
                 </div>
@@ -1719,10 +1741,7 @@ let make = () => {
                 <div key={v.id} className="card">
                   <div className="row">
                     <strong> {React.string(v.brand_model ++ " (" ++ v.plate_number ++ ")")} </strong>
-                    <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
+                    <span className="badge">
                       {React.string(Domain.verificationLabelRu(v.verification_status))}
                     </span>
                   </div>
@@ -1800,10 +1819,7 @@ let make = () => {
                 <div key={d.id} className="card">
                   <div className="row">
                     <strong> {React.string(d.full_name)} </strong>
-                    <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
+                    <span className="badge">
                       {React.string(Domain.verificationLabelRu(d.verification_status))}
                     </span>
                   </div>
@@ -1967,10 +1983,7 @@ let make = () => {
                       <strong>
                         {React.string(m.cargo.origin_city ++ " → " ++ m.cargo.destination_city)}
                       </strong>
-                      <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
+                      <span className="badge">
                         {React.string("Совпадение " ++ Int.toString(m.match_score) ++ "%")}
                       </span>
                     </div>
@@ -2156,10 +2169,7 @@ let make = () => {
                     <strong>
                       {React.string(t.vehicle_label ++ " (" ++ t.plate_number ++ ")")}
                     </strong>
-                    <span className="badge badge-neutral">
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </span>
-          <span className="badge">
+                    <span className="badge">
                       {React.string(Domain.verificationLabelRu(t.carrier_verification))}
                     </span>
                   </div>
@@ -2264,7 +2274,8 @@ let make = () => {
                   <button
                     className="btn btn-emerald"
                     onClick={_ => {let _ = onExportBundle(card.shipment.code, s)}}>
-                    {React.string("⬇ Выгрузить комплект (.zip)")}
+                    <Icons.Icon name="download" size={14} />
+                    {React.string("Выгрузить комплект (.zip)")}
                   </button>
                 </div>
 
@@ -2283,15 +2294,18 @@ let make = () => {
                         <div className="row">
                           <strong> {React.string(doc.title)} </strong>
                           <span className={doc.eds_signed ? "badge" : "badge badge-warn"}>
-                            {React.string(doc.eds_signed ? "✓ ЭЦП" : "Без ЭЦП")}
+                            {doc.eds_signed ? <Icons.Icon name="check" size={13} /> : React.null}
+                            {React.string(doc.eds_signed ? "ЭЦП" : "Без ЭЦП")}
                           </span>
                         </div>
-                        <p className="muted">
-                          {React.string(
-                            "Хранение до " ++
-                            doc.retention_until ++
-                            (doc.legal_hold ? " • 🔒 Legal Hold" : ""),
-                          )}
+                        <p className="muted inline-icon">
+                          <span> {React.string("Хранение до " ++ doc.retention_until)} </span>
+                          {doc.legal_hold
+                            ? <span className="inline-icon" style={{color: "#b45309", fontWeight: "600"}}>
+                                <Icons.Icon name="lock" size={12} />
+                                {React.string("Legal Hold")}
+                              </span>
+                            : React.null}
                         </p>
                         <div className="row" style={{marginTop: "6px"}}>
                           {doc.eds_signed
@@ -2299,12 +2313,14 @@ let make = () => {
                             : <button
                                 className="btn btn-primary"
                                 onClick={_ => {let _ = onSignEds(doc.id, card.shipment.code, s)}}>
+                                <Icons.Icon name="shield-check" size={14} />
                                 {React.string("Подписать ЭЦП")}
                               </button>}
                           <button
                             className="btn btn-outline"
                             onClick={_ => {let _ = onToggleLegalHold(doc, card.shipment.code, s)}}>
-                            {React.string(doc.legal_hold ? "Снять Legal Hold" : "🔒 Legal Hold")}
+                            <Icons.Icon name={doc.legal_hold ? "unlock" : "lock"} size={14} />
+                            {React.string(doc.legal_hold ? "Снять Legal Hold" : "Legal Hold")}
                           </button>
                         </div>
                       </div>
@@ -2383,7 +2399,8 @@ let make = () => {
                           <div className="row">
                             <strong> {React.string(b.checkpoint)} </strong>
                             <span className={b.status == "booked" ? "badge" : "badge badge-warn"}>
-                              {React.string(b.status == "booked" ? "✓ Талон получен" : "Подготовлено")}
+                              {b.status == "booked" ? <Icons.Icon name="check" size={13} /> : React.null}
+                              {React.string(b.status == "booked" ? "Талон получен" : "Подготовлено")}
                             </span>
                           </div>
                           <p className="muted" style={{fontSize: "12px"}}>
@@ -2407,7 +2424,8 @@ let make = () => {
                                 target="_blank"
                                 className="btn btn-outline"
                                 style={{fontSize: "12px", textDecoration: "none"}}>
-                                {React.string("Открыть CarGoRuqsat ↗")}
+                                {React.string("Открыть CarGoRuqsat")}
+                                <Icons.Icon name="external-link" size={13} />
                               </a>
                             | None => React.null
                             }}
@@ -2576,9 +2594,12 @@ let make = () => {
                             </strong>
                             <span
                               className={pol.status == "active_policy" ? "badge" : "badge badge-warn"}>
+                              {pol.status == "active_policy"
+                                ? <Icons.Icon name="check" size={13} />
+                                : React.null}
                               {React.string(
                                 pol.status == "active_policy"
-                                  ? "✓ Полис активен"
+                                  ? "Полис активен"
                                   : "Предварительный расчёт",
                               )}
                             </span>
@@ -2651,18 +2672,20 @@ let make = () => {
                         </div>
                         {lb.gps_pings
                         ->Array.map((gp: Domain.gpsPing) =>
-                          <p key={Int.toString(gp.id)} className="muted" style={{fontSize: "11px", marginTop: "4px"}}>
-                            {React.string(
-                              "📍 " ++
-                              gp.location_label ++
-                              " (" ++
-                              Float.toString(gp.lat) ++
-                              ", " ++
-                              Float.toString(gp.lng) ++
-                              " • " ++
-                              Float.toString(gp.speed_kmh) ++
-                              " км/ч)",
-                            )}
+                          <p key={Int.toString(gp.id)} className="muted inline-icon" style={{fontSize: "11px", marginTop: "4px"}}>
+                            <Icons.Icon name="map-pin" size={13} color="#2563eb" />
+                            <span>
+                              {React.string(
+                                gp.location_label ++
+                                " (" ++
+                                Float.toString(gp.lat) ++
+                                ", " ++
+                                Float.toString(gp.lng) ++
+                                " • " ++
+                                Float.toString(gp.speed_kmh) ++
+                                " км/ч)",
+                              )}
+                            </span>
                           </p>
                         )
                         ->React.array}
@@ -2775,8 +2798,8 @@ let make = () => {
                   <div className="row">
                     <strong> {React.string(b.company_name)} </strong>
                     <span className="badge">
+                      <Icons.Icon name="star" size={12} color="#d97706" />
                       {React.string(
-                        "★ " ++
                         Float.toString(b.rating_avg) ++
                         " (" ++
                         Int.toString(b.reviews_count) ++
@@ -2939,10 +2962,14 @@ let make = () => {
                   <strong> {React.string(entry.document.title)} </strong>
                   <div className="row">
                     <span className={entry.document.eds_signed ? "badge" : "badge badge-warn"}>
-                      {React.string(entry.document.eds_signed ? "✓ ЭЦП проверена" : "Ожидает ЭЦП")}
+                      {entry.document.eds_signed ? <Icons.Icon name="check" size={13} /> : React.null}
+                      {React.string(entry.document.eds_signed ? "ЭЦП проверена" : "Ожидает ЭЦП")}
                     </span>
                     {entry.document.legal_hold
-                      ? <span className="badge badge-warn"> {React.string("🔒 Legal Hold")} </span>
+                      ? <span className="badge badge-warn">
+                          <Icons.Icon name="lock" size={13} />
+                          {React.string("Legal Hold")}
+                        </span>
                       : React.null}
                   </div>
                 </div>
@@ -3084,7 +3111,8 @@ let make = () => {
             <div className="grid-2" style={{marginBottom: "14px"}}>
               <div className="card">
                 <h3 style={{fontSize: "15px", marginBottom: "8px"}}>
-                  {React.string("✨ Создание заявки из текста или голоса (AI-диспетчер)")}
+                  <Icons.Icon name="sparkles" size={16} color="#2563eb" />
+                  {React.string("Создание заявки из текста или голоса (AI-диспетчер)")}
                 </h3>
                 <p className="muted" style={{fontSize: "12px", marginBottom: "8px"}}>
                   {React.string(
@@ -3111,7 +3139,8 @@ let make = () => {
                         setAiInputText(_ =>
                           "Алматы — Урумчи, 22 тонны, рефрижератор, продукты питания, загрузка 18 декабря"
                         )}>
-                      {React.string("🎙 Пример голосовой заявки KZ-CN")}
+                      <Icons.Icon name="mic" size={14} />
+                      {React.string("Пример голосовой заявки KZ-CN")}
                     </button>
                   </div>
                 </form>
@@ -3304,12 +3333,20 @@ let make = () => {
                         <div className="row">
                           <strong style={{fontSize: "13px"}}> {React.string(it.title)} </strong>
                           <span className={it.status == "ok" ? "badge" : "badge badge-warn"}>
+                            <Icons.Icon
+                              name={it.status == "ok"
+                                ? "check"
+                                : it.status == "warning"
+                                ? "alert"
+                                : "x-circle"}
+                              size={13}
+                            />
                             {React.string(
                               it.status == "ok"
-                                ? "✓ ОК"
+                                ? "ОК"
                                 : it.status == "warning"
-                                ? "⚠ Проверить"
-                                : "✗ Отсутствует",
+                                ? "Проверить"
+                                : "Отсутствует",
                             )}
                           </span>
                         </div>
@@ -3446,7 +3483,10 @@ let make = () => {
                 <article key={sl.id} className="card">
                   <div className="row">
                     <strong> {React.string(sl.warehouse_name)} </strong>
-                    <span className="badge"> {React.string("✓ Подтверждён")} </span>
+                    <span className="badge">
+                      <Icons.Icon name="check" size={13} />
+                      {React.string("Подтверждён")}
+                    </span>
                   </div>
                   <p className="muted" style={{fontSize: "12px"}}>
                     {React.string(
@@ -3505,11 +3545,9 @@ let make = () => {
                   <div className="row">
                     <strong> {React.string(r.name)} </strong>
                     <span className="badge">
-                      {React.string(
-                        Domain.roadsideCategoryLabelRu(r.category) ++
-                        " • ★ " ++
-                        Float.toString(r.rating_avg),
-                      )}
+                      {React.string(Domain.roadsideCategoryLabelRu(r.category))}
+                      <Icons.Icon name="star" size={12} color="#d97706" />
+                      {React.string(Float.toString(r.rating_avg))}
                     </span>
                   </div>
                   <p className="muted" style={{fontSize: "12px"}}>
@@ -3517,8 +3555,9 @@ let make = () => {
                   </p>
                   {switch r.partner_perk {
                   | Some(perk) =>
-                    <p style={{fontSize: "12px", color: "#047857", marginTop: "4px"}}>
-                      {React.string("🎁 " ++ perk)}
+                    <p className="inline-icon" style={{fontSize: "12px", color: "#047857", marginTop: "4px", fontWeight: "500"}}>
+                      <Icons.Icon name="gift" size={13} color="#059669" />
+                      <span> {React.string(perk)} </span>
                     </p>
                   | None => React.null
                   }}
@@ -3650,7 +3689,9 @@ let make = () => {
         color: "#64748b",
       }}>
       <div className="row">
-        <span> {React.string("ГРУЗ.КОМ — Вся логистика в одном месте")} </span>
+        <span style={{fontWeight: "600", color: "#334155"}}>
+          {React.string("gruz.com — Вся логистика в одном месте")}
+        </span>
         <div className="row">
           <a href="/routes/kz-ru" target="_blank" style={{color: "#2563eb"}}>
             {React.string("Казахстан — Россия")}

@@ -99,7 +99,7 @@ let make = () => {
     | Some(s) =>
       let cleanup = DriverApi.connectLiveNotifications(~token=s.token, ~onNotification=ntf => {
         setNotifications(prev => Array.concat([ntf], prev))
-        setInfoMsg(_ => Some("🔔 " ++ ntf.title ++ ": " ++ ntf.body))
+        setInfoMsg(_ => Some(ntf.title ++ ": " ++ ntf.body))
       })
       Some(cleanup)
     }
@@ -266,7 +266,7 @@ let make = () => {
         ~token=Some(s.token),
         ~body=Some({
           "message_kind": "photo",
-          "body": "📸 Загружено фото документа: " ++ podNote ++ " [" ++ filename ++ "]",
+          "body": "Загружено фото документа: " ++ podNote ++ " [" ++ filename ++ "]",
         }),
       )
       setInfoMsg(_ => Some(
@@ -365,40 +365,41 @@ let make = () => {
         alignItems: "center",
         justifyContent: "space-between",
       }}>
-      <View>
-        <Text style={{color: "#ffffff", fontSize: "17px", fontWeight: "700"}}>
-          {React.string("ГРУЗ.КОМ • Водитель")}
-        </Text>
-        <Text style={{color: "#94a3b8", fontSize: "12px", marginTop: "2px"}}>
-          {React.string(
-            switch session {
-            | None => "Вход по SMS / WhatsApp без пароля"
-            | Some(s) => s.user.full_name ++ " • " ++ s.organization.name
-            },
-          )}
-        </Text>
-      </View>
+      <MobileIcons.BrandLogo
+        subtitle={switch session {
+        | None => "Вход по SMS / WhatsApp без пароля"
+        | Some(s) => s.user.full_name ++ " • " ++ s.organization.name
+        }}
+      />
       {switch session {
       | None => React.null
       | Some(s) =>
         <View style={{flexDirection: "row", alignItems: "center", gap: "8px"}}>
-          <Text
+          <View
             style={{
               backgroundColor: "#1e293b",
-              color: "#f8fafc",
-              padding: "5px 8px",
+              padding: "5px 9px",
               borderRadius: "8px",
-              fontSize: "12px",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: "5px",
+              border: "1px solid #334155",
             }}>
-            {React.string("🔔 " ++ Int.toString(Array.length(notifications)))}
-          </Text>
+            <MobileIcons.Icon name="bell" size={13} color="#93c5fd" />
+            <Text style={{color: "#f8fafc", fontSize: "12px", fontWeight: "700"}}>
+              {React.string(Int.toString(Array.length(notifications)))}
+            </Text>
+          </View>
           <Pressable
             onPress={() => {let _ = onLogout(s)}}
             style={{
               backgroundColor: "#334155",
               padding: "6px 10px",
               borderRadius: "8px",
+              flexDirection: "row",
+              gap: "5px",
             }}>
+            <MobileIcons.Icon name="logout" size={13} color="#f8fafc" />
             <Text style={{color: "#f8fafc", fontSize: "12px", fontWeight: "600"}}>
               {React.string("Выйти")}
             </Text>
@@ -535,8 +536,8 @@ let make = () => {
       </ScrollView>
 
     | Some(s) =>
-      <View style={{flex: "1"}}>
-        <ScrollView style={{flex: "1"}} contentContainerStyle={{padding: "14px"}}>
+      <View style={{flex: "1", minHeight: "0", overflow: "hidden"}}>
+        <ScrollView style={{flex: "1", minHeight: "0"}} contentContainerStyle={{padding: "14px"}}>
           // Trip switcher pills (compact)
           <View style={{flexDirection: "row", gap: "8px", marginBottom: "12px", flexWrap: "wrap"}}>
             {shipments
@@ -612,38 +613,44 @@ let make = () => {
                     {switch nextAct {
                     | Some(act) =>
                       <Pressable
-                        style={emeraldBtnStyle}
+                        style={{...emeraldBtnStyle, flexDirection: "row", gap: "7px"}}
                         onPress={() => {let _ = onAdvanceStage(act.targetStage, act.labelRu, s)}}>
+                        <MobileIcons.Icon name="check" size={16} color="#ffffff" />
                         <Text style={{color: "#ffffff", fontSize: "15px", fontWeight: "700"}}>
-                          {React.string("✓ " ++ act.labelRu)}
+                          {React.string(act.labelRu)}
                         </Text>
                       </Pressable>
                     | None =>
-                      <Text style={{color: "#059669", fontSize: "13px", fontWeight: "700"}}>
-                        {React.string("✓ Доставка по рейсу завершена")}
-                      </Text>
+                      <View style={{flexDirection: "row", alignItems: "center", gap: "6px"}}>
+                        <MobileIcons.Icon name="check" size={15} color="#059669" />
+                        <Text style={{color: "#059669", fontSize: "13px", fontWeight: "700"}}>
+                          {React.string("Доставка по рейсу завершена")}
+                        </Text>
+                      </View>
                     }}
 
                     <View style={{flexDirection: "row", gap: "8px", marginTop: "10px"}}>
                       <Pressable
-                        style={{...outlineBtnStyle, flex: "1"}}
+                        style={{...outlineBtnStyle, flex: "1", flexDirection: "row", gap: "6px"}}
                         onPress={() => {
                           let _ = Linking.openURL("tel:+77773194420")
                         }}>
+                        <MobileIcons.Icon name="phone" size={14} color="#0f172a" />
                         <Text style={{fontSize: "13px", fontWeight: "600", color: "#0f172a"}}>
-                          {React.string("📞 Диспетчер")}
+                          {React.string("Диспетчер")}
                         </Text>
                       </Pressable>
                       <Pressable
-                        style={{...outlineBtnStyle, flex: "1"}}
+                        style={{...outlineBtnStyle, flex: "1", flexDirection: "row", gap: "6px"}}
                         onPress={() => {
                           let _ = Linking.openURL(
                             "https://2gis.kz/search/" ++
                             DriverApi.encodeURIComponent(sh.destination_city),
                           )
                         }}>
+                        <MobileIcons.Icon name="map" size={14} color="#0f172a" />
                         <Text style={{fontSize: "13px", fontWeight: "600", color: "#0f172a"}}>
-                          {React.string("🗺 Маршрут")}
+                          {React.string("Маршрут")}
                         </Text>
                       </Pressable>
                     </View>
@@ -690,9 +697,12 @@ let make = () => {
                         placeholder="Комментарий к точке (напр. ПП Нур Жолы)"
                         onChangeText={v => setGpsLabel(_ => v)}
                       />
-                      <Pressable style={primaryBtnStyle} onPress={() => {let _ = onSendGpsPing(s)}}>
+                      <Pressable
+                        style={{...primaryBtnStyle, flexDirection: "row", gap: "7px"}}
+                        onPress={() => {let _ = onSendGpsPing(s)}}>
+                        <MobileIcons.Icon name="map-pin" size={15} color="#ffffff" />
                         <Text style={{color: "#ffffff", fontSize: "14px", fontWeight: "700"}}>
-                          {React.string("📍 Отправить текущие координаты")}
+                          {React.string("Отправить текущие координаты")}
                         </Text>
                       </Pressable>
 
@@ -727,9 +737,12 @@ let make = () => {
             <View>
               // Photo / POD Upload Card
               <View style={cardStyle}>
-                <Text style={{fontSize: "15px", fontWeight: "700", marginBottom: "8px"}}>
-                  {React.string("📸 Фото документов и подтверждение доставки (POD)")}
-                </Text>
+                <View style={{flexDirection: "row", alignItems: "center", gap: "7px", marginBottom: "8px"}}>
+                  <MobileIcons.Icon name="camera" size={16} color="#2563eb" />
+                  <Text style={{fontSize: "15px", fontWeight: "700"}}>
+                    {React.string("Фото документов и подтверждение доставки (POD)")}
+                  </Text>
+                </View>
                 <View style={{flexDirection: "row", gap: "6px", marginBottom: "10px", flexWrap: "wrap"}}>
                   {[
                     ("pod_photo", "POD доставки"),
@@ -764,18 +777,24 @@ let make = () => {
                   placeholder="Описание фото (CMR / POD)"
                   onChangeText={v => setPodNote(_ => v)}
                 />
-                <Pressable style={emeraldBtnStyle} onPress={() => {let _ = onUploadPodPhoto(s)}}>
+                <Pressable
+                  style={{...emeraldBtnStyle, flexDirection: "row", gap: "7px"}}
+                  onPress={() => {let _ = onUploadPodPhoto(s)}}>
+                  <MobileIcons.Icon name="camera" size={15} color="#ffffff" />
                   <Text style={{color: "#ffffff", fontSize: "14px", fontWeight: "700"}}>
-                    {React.string("📸 Загрузить фото в архив и чат")}
+                    {React.string("Загрузить фото в архив и чат")}
                   </Text>
                 </Pressable>
               </View>
 
               // Per-Shipment Live Chat
               <View style={cardStyle}>
-                <Text style={{fontSize: "15px", fontWeight: "700", marginBottom: "8px"}}>
-                  {React.string("💬 Единый чат рейса " ++ activeCode)}
-                </Text>
+                <View style={{flexDirection: "row", alignItems: "center", gap: "7px", marginBottom: "8px"}}>
+                  <MobileIcons.Icon name="message" size={16} color="#2563eb" />
+                  <Text style={{fontSize: "15px", fontWeight: "700"}}>
+                    {React.string("Единый чат рейса " ++ activeCode)}
+                  </Text>
+                </View>
                 <View style={{flexDirection: "row", gap: "6px", flexWrap: "wrap", marginBottom: "10px"}}>
                   {["Прибыл на загрузку", "Прохожу границу", "Выгрузка завершена"]
                   ->Array.map(quick =>
@@ -842,9 +861,12 @@ let make = () => {
           | Border =>
             <View>
               <View style={cardStyle}>
-                <Text style={{fontSize: "15px", fontWeight: "700", marginBottom: "6px"}}>
-                  {React.string("🛂 Прохождение границы и CarGoRuqsat")}
-                </Text>
+                <View style={{flexDirection: "row", alignItems: "center", gap: "7px", marginBottom: "6px"}}>
+                  <MobileIcons.Icon name="shield-check" size={16} color="#2563eb" />
+                  <Text style={{fontSize: "15px", fontWeight: "700"}}>
+                    {React.string("Прохождение границы и CarGoRuqsat")}
+                  </Text>
+                </View>
                 <Text style={{fontSize: "12px", color: "#475569", marginBottom: "10px"}}>
                   {React.string(
                     "CarGoRuqsat — казахстанская электронная очередь на выезд из РК. Требования китайской стороны и таможня КНР оформляются отдельно.",
@@ -875,17 +897,27 @@ let make = () => {
                           <Text style={{fontSize: "14px", fontWeight: "700"}}>
                             {React.string(b.checkpoint)}
                           </Text>
-                          <Text
+                          <View
                             style={{
                               backgroundColor: b.status == "booked" ? "#dcfce7" : "#fef3c7",
-                              color: b.status == "booked" ? "#166534" : "#92400e",
                               padding: "3px 8px",
                               borderRadius: "10px",
-                              fontSize: "11px",
-                              fontWeight: "700",
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: "4px",
                             }}>
-                            {React.string(b.status == "booked" ? "✓ Талон" : "Подготовлено")}
-                          </Text>
+                            {b.status == "booked"
+                              ? <MobileIcons.Icon name="check" size={12} color="#166534" />
+                              : React.null}
+                            <Text
+                              style={{
+                                color: b.status == "booked" ? "#166534" : "#92400e",
+                                fontSize: "11px",
+                                fontWeight: "700",
+                              }}>
+                              {React.string(b.status == "booked" ? "Талон" : "Подготовлено")}
+                            </Text>
+                          </View>
                         </View>
                         <Text style={{fontSize: "12px", color: "#475569", marginTop: "4px"}}>
                           {React.string(
@@ -903,11 +935,12 @@ let make = () => {
                           {switch b.handoff_url {
                           | Some(u) =>
                             <Pressable
-                              style={{...outlineBtnStyle, flex: "1"}}
+                              style={{...outlineBtnStyle, flex: "1", flexDirection: "row", gap: "5px"}}
                               onPress={() => {let _ = Linking.openURL(u)}}>
                               <Text style={{fontSize: "12px", fontWeight: "600", color: "#1d4ed8"}}>
-                                {React.string("Открыть CarGoRuqsat ↗")}
+                                {React.string("Открыть CarGoRuqsat")}
                               </Text>
+                              <MobileIcons.Icon name="external-link" size={12} color="#1d4ed8" />
                             </Pressable>
                           | None => React.null
                           }}
@@ -951,9 +984,12 @@ let make = () => {
 
               // Confirmed Warehouse Slots
               <View style={cardStyle}>
-                <Text style={{fontSize: "15px", fontWeight: "700", marginBottom: "8px"}}>
-                  {React.string("🏭 Электронная запись на склады и СВХ")}
-                </Text>
+                <View style={{flexDirection: "row", alignItems: "center", gap: "7px", marginBottom: "8px"}}>
+                  <MobileIcons.Icon name="warehouse" size={16} color="#2563eb" />
+                  <Text style={{fontSize: "15px", fontWeight: "700"}}>
+                    {React.string("Электронная запись на склады и СВХ")}
+                  </Text>
+                </View>
                 {warehouseSlots
                 ->Array.map((sl: Domain.warehouseSlot) =>
                   <View
@@ -989,9 +1025,12 @@ let make = () => {
           | Roadside =>
             <View>
               <View style={cardStyle}>
-                <Text style={{fontSize: "15px", fontWeight: "700", marginBottom: "8px"}}>
-                  {React.string("🛣 Сервисы на маршруте (24/7)")}
-                </Text>
+                <View style={{flexDirection: "row", alignItems: "center", gap: "7px", marginBottom: "8px"}}>
+                  <MobileIcons.Icon name="compass" size={16} color="#2563eb" />
+                  <Text style={{fontSize: "15px", fontWeight: "700"}}>
+                    {React.string("Сервисы на маршруте (24/7)")}
+                  </Text>
+                </View>
                 <View style={{flexDirection: "row", gap: "6px", flexWrap: "wrap", marginBottom: "8px"}}>
                   {[
                     ("ALL", "Все"),
@@ -1060,17 +1099,20 @@ let make = () => {
                     <Text style={{fontSize: "14px", fontWeight: "700", flex: "1"}}>
                       {React.string(r.name)}
                     </Text>
-                    <Text
+                    <View
                       style={{
                         backgroundColor: "#dcfce7",
-                        color: "#166534",
                         padding: "3px 7px",
                         borderRadius: "8px",
-                        fontSize: "11px",
-                        fontWeight: "700",
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: "4px",
                       }}>
-                      {React.string("★ " ++ Float.toString(r.rating_avg))}
-                    </Text>
+                      <MobileIcons.Icon name="star" size={11} color="#d97706" />
+                      <Text style={{color: "#166534", fontSize: "11px", fontWeight: "700"}}>
+                        {React.string(Float.toString(r.rating_avg))}
+                      </Text>
+                    </View>
                   </View>
                   <Text style={{fontSize: "12px", color: "#475569", marginTop: "4px"}}>
                     {React.string(
@@ -1082,16 +1124,20 @@ let make = () => {
                   </Text>
                   {switch r.partner_perk {
                   | Some(perk) =>
-                    <Text style={{fontSize: "12px", color: "#047857", marginTop: "4px", fontWeight: "600"}}>
-                      {React.string("🎁 " ++ perk)}
-                    </Text>
+                    <View style={{flexDirection: "row", alignItems: "center", gap: "5px", marginTop: "5px"}}>
+                      <MobileIcons.Icon name="gift" size={13} color="#059669" />
+                      <Text style={{fontSize: "12px", color: "#047857", fontWeight: "600", flex: "1"}}>
+                        {React.string(perk)}
+                      </Text>
+                    </View>
                   | None => React.null
                   }}
                   <Pressable
-                    style={{...outlineBtnStyle, marginTop: "8px"}}
+                    style={{...outlineBtnStyle, marginTop: "8px", flexDirection: "row", gap: "6px"}}
                     onPress={() => {let _ = Linking.openURL("tel:" ++ r.phone)}}>
+                    <MobileIcons.Icon name="phone" size={14} color="#0f172a" />
                     <Text style={{fontSize: "13px", fontWeight: "700", color: "#0f172a"}}>
-                      {React.string("📞 Позвонить " ++ r.phone)}
+                      {React.string("Позвонить " ++ r.phone)}
                     </Text>
                   </Pressable>
                 </View>
@@ -1110,27 +1156,30 @@ let make = () => {
             padding: "8px 6px",
           }}>
           {[
-            (Trip, "🚛 Рейс"),
-            (ChatPod, "💬 Чат/POD"),
-            (Border, "🛂 Граница"),
-            (Roadside, "🛣 Трасса"),
+            (Trip, "truck", "Рейс"),
+            (ChatPod, "message", "Чат/POD"),
+            (Border, "shield-check", "Граница"),
+            (Roadside, "compass", "Трасса"),
           ]
-          ->Array.map(((t, label)) => {
+          ->Array.map(((t, iconName, label)) => {
             let active = tab == t
+            let col = active ? "#1d4ed8" : "#64748b"
             <Pressable
               key={label}
               onPress={() => setTab(_ => t)}
               style={{
                 flex: "1",
-                padding: "8px 4px",
+                padding: "7px 4px",
                 borderRadius: "10px",
+                gap: "3px",
                 backgroundColor: active ? "#eff6ff" : "transparent",
               }}>
+              <MobileIcons.Icon name={iconName} size={17} color={col} />
               <Text
                 style={{
-                  fontSize: "12px",
+                  fontSize: "11px",
                   fontWeight: active ? "700" : "500",
-                  color: active ? "#1d4ed8" : "#64748b",
+                  color: col,
                 }}>
                 {React.string(label)}
               </Text>

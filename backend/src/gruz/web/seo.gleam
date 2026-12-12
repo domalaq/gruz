@@ -159,7 +159,10 @@ pub fn render_corridor_page(
   <> "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
   <> "<title>"
   <> escape_html(meta.title)
-  <> " | ГРУЗ.КОМ</title>"
+  <> " | gruz.com</title>"
+  <> "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
+  <> "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
+  <> "<link href=\"https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&display=swap\" rel=\"stylesheet\">"
   <> "<meta name=\"description\" content=\""
   <> escape_html(meta.description)
   <> "\">"
@@ -169,7 +172,9 @@ pub fn render_corridor_page(
   <> meta.slug
   <> "\">"
   <> "<style>"
-  <> "body{font-family:Inter,-apple-system,sans-serif;background:#f4f6f9;color:#0f172a;margin:0;padding:24px 16px}"
+  <> "body{font-family:'Onest',-apple-system,sans-serif;background:#f2f5fa;color:#0b1220;margin:0;padding:24px 16px}"
+  <> ".brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;margin-bottom:14px}"
+  <> ".brand-word{font-size:21px;font-weight:800;letter-spacing:-0.03em;color:#fff}.brand-word span{color:#38bdf8}"
   <> ".wrap{max-width:980px;margin:0 auto}"
   <> ".hero{background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;padding:26px;border-radius:16px;margin-bottom:20px}"
   <> ".hero h1{margin:0 0 8px;font-size:26px}.hero p{margin:0 0 14px;color:#cbd5e1;line-height:1.5}"
@@ -183,7 +188,11 @@ pub fn render_corridor_page(
   <> ".pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}"
   <> ".pill{background:#fff;border:1px solid #cbd5e1;color:#334155;text-decoration:none;padding:6px 11px;border-radius:999px;font-size:12px;font-weight:600}"
   <> "</style></head><body><div class=\"wrap\">"
-  <> "<section class=\"hero\"><h1>"
+  <> "<section class=\"hero\">"
+  <> "<a class=\"brand\" href=\"/\">"
+  <> "<svg width=\"32\" height=\"32\" viewBox=\"0 0 40 40\" fill=\"none\"><rect width=\"40\" height=\"40\" rx=\"10\" fill=\"#2563eb\"/><path d=\"M20 8.5L30.5 14.3V25.7L20 31.5L9.5 25.7V14.3L20 8.5Z\" stroke=\"#fff\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/><path d=\"M9.5 14.3L20 20.1L30.5 14.3M20 20.1V31.5\" stroke=\"#93c5fd\" stroke-width=\"2\"/><path d=\"M23.2 21.8L27.4 19.5M27.4 19.5L26.5 23.4M27.4 19.5L23.9 18.4\" stroke=\"#34d399\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
+  <> "<span class=\"brand-word\">gruz<span>.com</span></span></a>"
+  <> "<h1>"
   <> escape_html(meta.title)
   <> "</h1><p>"
   <> escape_html(meta.description)
@@ -204,7 +213,7 @@ pub fn render_corridor_page(
     False -> truck_cards
   }
   <> "</div></div>"
-  <> "<section style=\"margin-top:24px\"><h3>Другие направления «Груз.ком»</h3><div class=\"pills\">"
+  <> "<section style=\"margin-top:24px\"><h3>Другие направления gruz.com</h3><div class=\"pills\">"
   <> nav_links
   <> "</div></section></div></body></html>"
 }
